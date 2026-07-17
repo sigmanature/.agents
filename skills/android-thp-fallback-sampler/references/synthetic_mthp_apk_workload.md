@@ -39,6 +39,97 @@ For the maintained A/B installer, prefer the bundled idempotent script. It disab
 
 The builder writes a sampler-compatible `packages.txt` next to `profiles.tsv`; pass it to `run_memstress_and_collect_logs.py --package-file` for Cuttlefish long runs.
 
+## Runtime Pressure Scaling
+
+Build and install the full 60-APK profile once. After that, scale-only retuning should be done at launch time, not by rebuilding APKs. The sampler passes the runtime values to the synthetic APK through `am start --ef ...`, and the app applies them before creating anonymous VMAs or fork-COW children.
+
+For the first lower-pressure profile, keep anonymous VMA count and embedded `.so` pressure stable while reducing anonymous/COW pressure and shrinking explicit filemap length:
+
+```bash
+python3 ~/.agents/skills/android-thp-fallback-sampler/scripts/run_memstress_and_collect_logs.py \
+  --serial <SERIAL> \
+  --out-dir <OUT_DIR> \
+  --package-file /home/nzzhao/learn_os/android17/.worklog/synthetic-mthp-apk/out-YYYYmmdd-HHMMSS-full/packages.txt \
+  --burst-size 4 \
+  --hold-ms 15 \
+  --launch-gap-ms 15 \
+  --cycle-sleep-ms 1000 \
+  --seed 20260617 \
+  --synthetic-vma-count-scale 1.0 \
+  --synthetic-anon-vma-size-scale 0.5 \
+  --synthetic-cow-pages-scale 0.5 \
+  --synthetic-filemap-size-scale 0.65 \
+  --synthetic-dlopen-lib-count-scale 1.0 \
+  --no-use-su \
+  --no-network-check \
+  --no-thp-ensure
+```
+
+For the A/B runner, use environment variables:
+
+```bash
+SYNTHETIC_ANON_VMA_SIZE_SCALE=0.5 \
+SYNTHETIC_COW_PAGES_SCALE=0.5 \
+SYNTHETIC_FILEMAP_SIZE_SCALE=0.65 \
+RUN_ROOT=$PWD/.worklog/thp-ab-runs/defrag-always-60-anonhalf-cow60-$(date +%Y%m%d-%H%M%S) \
+WORKLOAD_PACKAGE_FILE=<FULL_APK_OUT>/packages.txt \
+WORKLOAD_APK_OUT=<FULL_APK_OUT> \
+WORKLOAD_EXPECTED_COUNT=60 \
+THP_DEFRAG_MODE=always \
+MAX_CYCLES=120 \
+.worklog/scripts/thp_ab_4k16k_runner.sh start
+```
+
+Expected aggregate runtime profile changes versus the full 60-APK profile:
+
+- anonymous VMA count unchanged;
+- anonymous VMA size / full-fault pages about half, rounded to 16KB granularity;
+- COW pages about half; exact ratio can be lower if small VMAs hit the 16KB minimum and cap `cow_pages_per_child`;
+- explicit filemap size about 65%, while filemap thread/VMA count is unchanged;
+- embedded `.so` size/count unchanged.
+
+If evidence shows the fixed startup/VMA/dlopen component still dominates, add the second-stage runtime knobs without rebuilding APKs:
+
+```bash
+SYNTHETIC_VMA_COUNT_SCALE=0.5 \
+SYNTHETIC_ANON_VMA_SIZE_SCALE=0.1 \
+SYNTHETIC_COW_PAGES_SCALE=0.1 \
+SYNTHETIC_FILEMAP_SIZE_SCALE=0.3 \
+SYNTHETIC_DLOPEN_LIB_COUNT_SCALE=0.5 \
+RUN_CELLS=B-all4K \
+RUN_ROOT=$PWD/.worklog/thp-ab-runs/pilot-B-all4K-runtime-scale-count-dlopen-$(date +%Y%m%d-%H%M%S) \
+WORKLOAD_PACKAGE_FILE=<FULL_APK_OUT>/packages.txt \
+WORKLOAD_APK_OUT=<FULL_APK_OUT> \
+WORKLOAD_EXPECTED_COUNT=60 \
+THP_DEFRAG_MODE=always \
+MAX_CYCLES=120 \
+.worklog/scripts/thp_ab_4k16k_runner.sh start
+```
+
+This should lower logcat `regions=` and `dlopen_ok=` markers. Keep package count, burst, hold, launch gap, cycle sleep, and seed fixed unless the experiment is explicitly about orchestration cost.
+
+Verify runtime scaling with `run_manifest.json` and logcat:
+
+```bash
+grep -n 'synthetic_.*_scale' <OUT_DIR>/run_manifest.json
+adb -s <SERIAL> logcat -d -v threadtime -s ZZMthpSynth ZZMthpSynthNative | grep runtime_scales
+```
+
+## Build-Time Pressure Scaling
+
+Build-time scaling remains available for offline profile inspection, but it is no longer the preferred way to retune long runs because every value change requires rebuilding and reinstalling APKs:
+
+```bash
+AOSP_ROOT=$PWD \
+  ~/.agents/skills/android-thp-fallback-sampler/scripts/build_mthp_synth_apks.py \
+  --out-dir .worklog/synthetic-mthp-apk/out-$(date +%Y%m%d-%H%M%S)-anonhalf-cow60 \
+  --max-pads 64 \
+  --pad-rodata-kb 256 \
+  --pad-data-kb 64 \
+  --anon-vma-size-scale 0.5 \
+  --cow-pages-scale 0.6
+```
+
 Current workload semantics are intentionally simple and resident-pressure oriented:
 
 - anonymous synthetic VMAs are fully write-faulted at startup, one write per guest page;

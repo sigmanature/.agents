@@ -72,6 +72,33 @@ def tune_resident_touch_density(name: str, cfg: dict) -> None:
     cfg['so_fault_mode'] = 'full_read'
     cfg['filemap_fault_mode'] = 'full_read'
 
+
+def scale_anon_and_cow_geometry(cfg: dict, anon_vma_size_scale: float, cow_pages_scale: float) -> None:
+    if cow_pages_scale != 1.0:
+        old_cow_pages = int(cfg.get('cow_pages_per_child', 0))
+        new_cow_pages = int(round(old_cow_pages * cow_pages_scale))
+        cfg['cow_pages_per_child'] = max(0, new_cow_pages)
+        cfg['cow_pages_scale'] = cow_pages_scale
+        if old_cow_pages != cfg['cow_pages_per_child']:
+            cfg['cow_pages_per_child_unscaled'] = old_cow_pages
+
+    if anon_vma_size_scale != 1.0:
+        old_pages_per_vma = max(1, int(cfg.get('touch_pages_per_vma', 1)))
+        scaled_pages = int(old_pages_per_vma * anon_vma_size_scale)
+        scaled_pages = max(4, (scaled_pages // 4) * 4)
+        cfg['touch_pages_per_vma'] = scaled_pages
+        cfg['vma_size_kb'] = scaled_pages * 4
+        cfg['anon_vma_size_scale'] = anon_vma_size_scale
+        if old_pages_per_vma != scaled_pages:
+            cfg['touch_pages_per_vma_unscaled'] = old_pages_per_vma
+            cfg['vma_size_kb_unscaled'] = old_pages_per_vma * 4
+
+    resident_pages = int(cfg.get('vma_count', 0)) * max(1, int(cfg.get('touch_pages_per_vma', 1)))
+    cow_pages = int(cfg.get('cow_pages_per_child', 0))
+    if cow_pages > resident_pages:
+        cfg['cow_pages_per_child_capped_from'] = cow_pages
+        cfg['cow_pages_per_child'] = resident_pages
+
 PROFILE_SPECS = [
     ('java_s',        dict(process_count=1, java_live_mb=64,  scudo_threads=1, scudo_live_mb=16,  vma_count=800,  parent_touch_pages=512,   dlopen_lib_count=4,  fork_children=0, cow_pages_per_child=0)),
     ('java_m',        dict(process_count=1, java_live_mb=192, scudo_threads=1, scudo_live_mb=32,  vma_count=1200, parent_touch_pages=1024,  dlopen_lib_count=8,  fork_children=0, cow_pages_per_child=0)),
@@ -225,12 +252,13 @@ def resources_xml(label: str) -> str:
 '''
 
 
-def make_profiles(limit: int | None):
+def make_profiles(limit: int | None, anon_vma_size_scale: float = 1.0, cow_pages_scale: float = 1.0):
     profiles = []
     for idx, (name, vals) in enumerate(PROFILE_SPECS):
         cfg = dict(BASE)
         cfg.update(vals)
         tune_vma_geometry(name, cfg)
+        scale_anon_and_cow_geometry(cfg, anon_vma_size_scale, cow_pages_scale)
         tune_resident_touch_density(name, cfg)
         cfg['profile_index'] = idx
         cfg['profile_name'] = name
@@ -290,6 +318,8 @@ def write_manifest(out: Path, profiles: list[dict], apks: list[Path]):
         'so_fault_mode','dlopen_lib_count',
         'fork_children','cow_pages_per_child','cow_total_mb',
         'filemap_fault_mode','filemap_threads','filemap_file_mb',
+        'anon_vma_size_scale','vma_size_kb_unscaled','touch_pages_per_vma_unscaled',
+        'cow_pages_scale','cow_pages_per_child_unscaled','cow_pages_per_child_capped_from',
     ]
     for cfg, apk in zip(profiles, apks):
         row = {k: cfg[k] for k in keys if k in cfg}
@@ -299,8 +329,9 @@ def write_manifest(out: Path, profiles: list[dict], apks: list[Path]):
     write_text(out / 'profiles.json', json.dumps(rows, indent=2, ensure_ascii=False) + '\n')
     write_text(out / 'packages.txt', ''.join(f"{row['package']}\n" for row in rows))
     import csv
+    fieldnames = keys + ['apk', 'apk_bytes']
     with (out / 'profiles.tsv').open('w', encoding='utf-8', newline='') as f:
-        w = csv.DictWriter(f, fieldnames=list(rows[0].keys()), delimiter='\t')
+        w = csv.DictWriter(f, fieldnames=fieldnames, delimiter='\t')
         w.writeheader(); w.writerows(rows)
 
 
@@ -316,13 +347,23 @@ def main():
     ap.add_argument('--max-pads', type=int, default=64)
     ap.add_argument('--pad-rodata-kb', type=int, default=256)
     ap.add_argument('--pad-data-kb', type=int, default=64)
+    ap.add_argument('--anon-vma-size-scale', type=float, default=1.0,
+                    help='Scale anonymous VMA size after normal geometry tuning; rounded down to 16KB granularity and clamped to >=16KB.')
+    ap.add_argument('--cow-pages-scale', type=float, default=1.0,
+                    help='Scale cow_pages_per_child; capped to resident anonymous pages after VMA-size scaling.')
     ap.add_argument('--install-serial')
     args = ap.parse_args()
+    if args.anon_vma_size_scale <= 0:
+        raise SystemExit('--anon-vma-size-scale must be > 0')
+    if args.cow_pages_scale < 0:
+        raise SystemExit('--cow-pages-scale must be >= 0')
     ensure_tools()
     out = Path(args.out_dir)
     clean_dir(out)
     (out / 'apks').mkdir(parents=True, exist_ok=True)
-    profiles = make_profiles(args.limit if args.limit > 0 else None)
+    profiles = make_profiles(args.limit if args.limit > 0 else None,
+                             args.anon_vma_size_scale,
+                             args.cow_pages_scale)
     max_needed = max(int(p['dlopen_lib_count']) for p in profiles)
     max_pads = max(args.max_pads, max_needed)
     native = build_native(out, max_pads, args.pad_rodata_kb, args.pad_data_kb)

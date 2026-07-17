@@ -77,6 +77,11 @@ For the local order-2 `mfill_atomic_pte_order2()` fast path:
   installed atomically with `set_ptes()`;
 - order-2 `PTE_EXIST` must return `0`, not `-EEXIST`, so the normal order-0
   `mfill_atomic_pte()` fallback can identify the exact 4KB PTE conflict;
+- a local `ret = -EEXIST` initializer before the order-2 PTE-none scan is only
+  defensive scaffolding if later code adds another `goto out_unlock` before
+  success; in the current code shape it is overwritten by both reachable paths
+  (`PTE_EXIST -> 0`, success -> `UFFD_MFILL_ORDER2_SIZE`) and is not required
+  for correctness;
 - userspace ART UFFD wrappers should internally advance by kernel base-page
   granularity on `EEXIST` and partial positive results, but only return complete
   ART logical-page multiples to callers that update 16KB `PageState` arrays.

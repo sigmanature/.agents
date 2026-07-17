@@ -24,6 +24,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class WorkloadRuntime {
     private static final String TAG = "ZZMthpSynth";
+    private static final String EXTRA_PROFILE_JSON = "zz_mthp_profile_json";
+    private static final String EXTRA_VMA_COUNT_SCALE = "zz_mthp_vma_count_scale";
+    private static final String EXTRA_ANON_VMA_SIZE_SCALE = "zz_mthp_anon_vma_size_scale";
+    private static final String EXTRA_COW_PAGES_SCALE = "zz_mthp_cow_pages_scale";
+    private static final String EXTRA_FILEMAP_SIZE_SCALE = "zz_mthp_filemap_size_scale";
+    private static final String EXTRA_DLOPEN_LIB_COUNT_SCALE = "zz_mthp_dlopen_lib_count_scale";
     private static final AtomicBoolean started = new AtomicBoolean(false);
     private static final List<byte[]> javaKeepAlive = new ArrayList<>();
     private static volatile JSONObject config;
@@ -34,12 +40,12 @@ public final class WorkloadRuntime {
 
     private WorkloadRuntime() {}
 
-    public static String start(Context context, int processIndex, String processLabel) {
+    public static String start(Context context, int processIndex, String processLabel, Intent intent) {
         try {
             if (!started.compareAndSet(false, true)) {
                 return nativeStatus();
             }
-            String json = readAsset(context, "profile.json");
+            String json = runtimeProfileJson(context, intent);
             config = new JSONObject(json);
             startJavaChurn(config, processIndex);
             String result = nativeStart(
@@ -56,20 +62,22 @@ public final class WorkloadRuntime {
         }
     }
 
-    public static void startPeerServices(Context context) {
+    public static void startPeerServices(Context context, Intent sourceIntent) {
         try {
             JSONObject cfg = config;
             if (cfg == null) {
-                cfg = new JSONObject(readAsset(context, "profile.json"));
+                cfg = new JSONObject(runtimeProfileJson(context, sourceIntent));
                 config = cfg;
             }
             int processCount = Math.max(1, Math.min(4, cfg.optInt("process_count", 1)));
+            String profileJson = cfg.toString();
             Class<?>[] services = new Class<?>[] {
                     WorkerService1.class, WorkerService2.class, WorkerService3.class
             };
             for (int i = 1; i < processCount; i++) {
                 Intent intent = new Intent(context, services[i - 1]);
                 intent.putExtra("process_index", i);
+                intent.putExtra(EXTRA_PROFILE_JSON, profileJson);
                 context.startService(intent);
             }
         } catch (Throwable t) {
@@ -80,7 +88,7 @@ public final class WorkloadRuntime {
     private static void startJavaChurn(JSONObject cfg, int processIndex) {
         int javaLiveMb = cfg.optInt("java_live_mb", 0);
         int objectKb = Math.max(4, cfg.optInt("java_object_kb", 64));
-        int churnMs = Math.max(100, cfg.optInt("java_churn_ms", 1000));
+        int churnMs = cfg.optInt("java_churn_ms", 1000);
         int gcPeriodMs = Math.max(0, cfg.optInt("gc_period_ms", 0));
         if (processIndex > 0) {
             javaLiveMb = Math.max(0, javaLiveMb / 3);
@@ -109,6 +117,10 @@ public final class WorkloadRuntime {
                         }
                     } catch (OutOfMemoryError oom) {
                         Log.w(TAG, "java churn hit heap limit; keeping " + (totalBytesLocked() / 1024 / 1024) + " MiB", oom);
+                        return;
+                    }
+                    if (churnMs <= 0) {
+                        Log.i(TAG, "java fill_once process=" + processIndex + " live_bytes=" + totalBytesLocked());
                         return;
                     }
                     int drop = javaKeepAlive.size() / 8;
@@ -156,6 +168,151 @@ public final class WorkloadRuntime {
         }
     }
 
+    private static String runtimeProfileJson(Context context, Intent intent) throws Exception {
+        if (intent != null) {
+            String overrideJson = intent.getStringExtra(EXTRA_PROFILE_JSON);
+            if (overrideJson != null && !overrideJson.isEmpty()) {
+                return overrideJson;
+            }
+        }
+        JSONObject cfg = new JSONObject(readAsset(context, "profile.json"));
+        applyRuntimeScales(cfg, intent);
+        return cfg.toString();
+    }
+
+    private static void applyRuntimeScales(JSONObject cfg, Intent intent) throws Exception {
+        float vmaCountScale = runtimeFloatExtra(intent, EXTRA_VMA_COUNT_SCALE, 1.0f);
+        float anonScale = runtimeFloatExtra(intent, EXTRA_ANON_VMA_SIZE_SCALE, 1.0f);
+        float cowScale = runtimeFloatExtra(intent, EXTRA_COW_PAGES_SCALE, 1.0f);
+        float filemapScale = runtimeFloatExtra(intent, EXTRA_FILEMAP_SIZE_SCALE, 1.0f);
+        float dlopenScale = runtimeFloatExtra(intent, EXTRA_DLOPEN_LIB_COUNT_SCALE, 1.0f);
+        if (vmaCountScale < 0.0f) {
+            vmaCountScale = 1.0f;
+        }
+        if (!(anonScale > 0.0f)) {
+            anonScale = 1.0f;
+        }
+        if (cowScale < 0.0f) {
+            cowScale = 1.0f;
+        }
+        if (!(filemapScale > 0.0f)) {
+            filemapScale = 1.0f;
+        }
+        if (dlopenScale < 0.0f) {
+            dlopenScale = 1.0f;
+        }
+
+        boolean changed = false;
+        if (vmaCountScale != 1.0f) {
+            int oldVmaCount = Math.max(0, cfg.optInt("vma_count", 0));
+            int scaledVmaCount = scaledCount(oldVmaCount, vmaCountScale);
+            cfg.put("vma_count_unscaled_runtime", oldVmaCount);
+            cfg.put("runtime_vma_count_scale", vmaCountScale);
+            cfg.put("vma_count", scaledVmaCount);
+            refreshAnonResidentFields(cfg);
+            changed = true;
+        }
+
+        if (anonScale != 1.0f) {
+            int oldPagesPerVma = Math.max(1, cfg.optInt("touch_pages_per_vma", Math.max(1, cfg.optInt("vma_size_kb", 64) / 4)));
+            int scaledPages = (int) (oldPagesPerVma * anonScale);
+            scaledPages = Math.max(4, (scaledPages / 4) * 4);
+            cfg.put("touch_pages_per_vma_unscaled_runtime", oldPagesPerVma);
+            cfg.put("vma_size_kb_unscaled_runtime", oldPagesPerVma * 4);
+            cfg.put("touch_pages_per_vma", scaledPages);
+            cfg.put("vma_size_kb", scaledPages * 4);
+            cfg.put("runtime_anon_vma_size_scale", anonScale);
+            refreshAnonResidentFields(cfg);
+            changed = true;
+        }
+
+        if (cowScale != 1.0f) {
+            int oldCowPages = Math.max(0, cfg.optInt("cow_pages_per_child", 0));
+            int scaledCowPages = Math.max(0, Math.round(oldCowPages * cowScale));
+            int residentPages = Math.max(0, cfg.optInt("vma_count", 0)) * Math.max(1, cfg.optInt("touch_pages_per_vma", 1));
+            cfg.put("cow_pages_per_child_unscaled_runtime", oldCowPages);
+            cfg.put("runtime_cow_pages_scale", cowScale);
+            if (scaledCowPages > residentPages) {
+                cfg.put("cow_pages_per_child_capped_from_runtime", scaledCowPages);
+                scaledCowPages = residentPages;
+            }
+            cfg.put("cow_pages_per_child", scaledCowPages);
+            cfg.put("cow_total_mb", Math.max(0, cfg.optInt("fork_children", 0)) * scaledCowPages * 4 / 1024);
+            changed = true;
+        }
+
+        if (filemapScale != 1.0f) {
+            int oldFilemapMb = Math.max(0, cfg.optInt("filemap_file_mb", 0));
+            int scaledFilemapMb = oldFilemapMb == 0 ? 0 : Math.max(1, Math.round(oldFilemapMb * filemapScale));
+            cfg.put("filemap_file_mb_unscaled_runtime", oldFilemapMb);
+            cfg.put("runtime_filemap_size_scale", filemapScale);
+            cfg.put("filemap_file_mb", scaledFilemapMb);
+            changed = true;
+        }
+
+        if (dlopenScale != 1.0f) {
+            int oldDlopenCount = Math.max(0, cfg.optInt("dlopen_lib_count", 0));
+            int scaledDlopenCount = scaledCount(oldDlopenCount, dlopenScale);
+            cfg.put("dlopen_lib_count_unscaled_runtime", oldDlopenCount);
+            cfg.put("runtime_dlopen_lib_count_scale", dlopenScale);
+            cfg.put("dlopen_lib_count", scaledDlopenCount);
+            changed = true;
+        }
+
+        if (changed) {
+            Log.i(TAG, "runtime_scales vma_count_scale=" + vmaCountScale
+                    + " anon_vma_size_scale=" + anonScale
+                    + " cow_pages_scale=" + cowScale
+                    + " filemap_size_scale=" + filemapScale
+                    + " dlopen_lib_count_scale=" + dlopenScale
+                    + " vma_count=" + cfg.optInt("vma_count", 0)
+                    + " vma_size_kb=" + cfg.optInt("vma_size_kb", 0)
+                    + " anon_full_fault_pages=" + cfg.optInt("anon_full_fault_pages", 0)
+                    + " dlopen_lib_count=" + cfg.optInt("dlopen_lib_count", 0)
+                    + " cow_pages_per_child=" + cfg.optInt("cow_pages_per_child", 0)
+                    + " filemap_file_mb=" + cfg.optInt("filemap_file_mb", 0));
+        }
+    }
+
+    private static int scaledCount(int oldCount, float scale) {
+        if (oldCount <= 0 || scale == 0.0f) {
+            return 0;
+        }
+        return Math.max(1, Math.round(oldCount * scale));
+    }
+
+    private static void refreshAnonResidentFields(JSONObject cfg) throws Exception {
+        int vmaCount = Math.max(0, cfg.optInt("vma_count", 0));
+        int pagesPerVma = Math.max(1, cfg.optInt("touch_pages_per_vma", Math.max(1, cfg.optInt("vma_size_kb", 64) / 4)));
+        int anonPages = vmaCount * pagesPerVma;
+        cfg.put("anon_full_fault_pages", anonPages);
+        cfg.put("anon_full_fault_mb", anonPages * 4 / 1024);
+        cfg.put("parent_touch_pages", anonPages);
+        cfg.put("parent_touch_mb", anonPages * 4 / 1024);
+    }
+
+    private static float runtimeFloatExtra(Intent intent, String key, float defaultValue) {
+        if (intent == null || !intent.hasExtra(key)) {
+            return defaultValue;
+        }
+        Bundle extras = intent.getExtras();
+        if (extras == null) {
+            return defaultValue;
+        }
+        Object value = extras.get(key);
+        if (value instanceof Number) {
+            return ((Number) value).floatValue();
+        }
+        if (value instanceof String) {
+            try {
+                return Float.parseFloat((String) value);
+            } catch (NumberFormatException ignored) {
+                return defaultValue;
+            }
+        }
+        return defaultValue;
+    }
+
     private static native String nativeStart(String json, String nativeLibraryDir, String filesDir, int processIndex, String processLabel);
     private static native String nativeStatus();
 
@@ -168,8 +325,8 @@ public final class WorkloadRuntime {
             tv.setText("MTHP synthetic workload starting...\n" + getPackageName());
             setContentView(tv);
             new Thread(() -> {
-                String result = WorkloadRuntime.start(this, 0, getProcessNameCompat(this));
-                WorkloadRuntime.startPeerServices(this);
+                String result = WorkloadRuntime.start(this, 0, getProcessNameCompat(this), getIntent());
+                WorkloadRuntime.startPeerServices(this, getIntent());
                 new Handler(Looper.getMainLooper()).post(() -> tv.setText(result + "\n" + nativeStatus()));
             }, "mthp-main-start").start();
         }
@@ -181,12 +338,11 @@ public final class WorkloadRuntime {
         @Override
         public void onCreate() {
             super.onCreate();
-            WorkloadRuntime.start(this, serviceIndex(), getProcessNameCompat(this));
         }
 
         @Override
         public int onStartCommand(Intent intent, int flags, int startId) {
-            WorkloadRuntime.start(this, intent == null ? serviceIndex() : intent.getIntExtra("process_index", serviceIndex()), getProcessNameCompat(this));
+            WorkloadRuntime.start(this, intent == null ? serviceIndex() : intent.getIntExtra("process_index", serviceIndex()), getProcessNameCompat(this), intent);
             return START_STICKY;
         }
 

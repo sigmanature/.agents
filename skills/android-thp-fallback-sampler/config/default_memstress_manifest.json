@@ -127,6 +127,11 @@
       "cycle_sleep_ms": 1000,
       "seed": 20260617,
       "mode": "launch_only",
+      "synthetic_vma_count_scale": 1.0,
+      "synthetic_anon_vma_size_scale": 1.0,
+      "synthetic_cow_pages_scale": 1.0,
+      "synthetic_filemap_size_scale": 1.0,
+      "synthetic_dlopen_lib_count_scale": 1.0,
       "clear_logcat": true
     },
     "buddyinfo_interval_s": 0,
