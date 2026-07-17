@@ -123,6 +123,40 @@ VMSTAT_ALLOCSTALL_KEYS = ("allocstall_normal", "allocstall_movable")
 VMSTAT_COMPACT_KEYS = ("compact_stall",)
 VMSTAT_SWAPOUT_KEYS = ("pswpout", "zswpout", "swpout_zero")
 
+VMA_ALLOC_SOURCES = (
+    "anon_fault",
+    "swapin",
+    "cow",
+    "file_cow",
+    "uffd_copy",
+    "uffd_zeropage",
+    "ksm_copy",
+    "fork_copy",
+)
+VMA_ALLOC_CLASSES = (
+    "dalvik",
+    "scudo",
+    "bionic",
+    "heap",
+    "stack",
+    "anon_shmem",
+    "file_private",
+    "other",
+)
+FILE_ALLOC_SOURCES = (
+    "unknown",
+    "readahead",
+    "getfolio_mmap",
+    "getfolio_write",
+    "getfolio_other",
+    "buffered_read",
+    "read_cache",
+    "erofs",
+    "f2fs_compress",
+    "btrfs",
+    "fs_misc",
+)
+
 
 def read_vmstat_json(path: Path) -> Dict[str, int]:
     if not path.exists():
@@ -141,7 +175,7 @@ def read_vmstat_json(path: Path) -> Dict[str, int]:
 
 
 def compute_vmstat_delta(start_path: Path, end_path: Path) -> Dict[str, Optional[int]]:
-    """Return end - start for the general vmstat metrics shown in summary.md."""
+    """Return end - start for sampled vmstat metrics plus summary aggregates."""
     start = read_vmstat_json(start_path)
     end = read_vmstat_json(end_path)
     if not start or not end:
@@ -155,7 +189,11 @@ def compute_vmstat_delta(start_path: Path, end_path: Path) -> Dict[str, Optional
     compact_stall_start = _get(start, VMSTAT_COMPACT_KEYS)
     compact_stall_end = _get(end, VMSTAT_COMPACT_KEYS)
 
-    return {
+    delta: Dict[str, Optional[int]] = {
+        k: end.get(k, 0) - start.get(k, 0)
+        for k in sorted(set(start) | set(end))
+    }
+    delta.update({
         "alloc_stall": alloc_stall_end - alloc_stall_start,
         "compact_stall": compact_stall_end - compact_stall_start,
         "pswpout": end.get("pswpout", 0) - start.get("pswpout", 0),
@@ -164,7 +202,53 @@ def compute_vmstat_delta(start_path: Path, end_path: Path) -> Dict[str, Optional
         "swapout_total_pages": _get(end, VMSTAT_SWAPOUT_KEYS) - _get(start, VMSTAT_SWAPOUT_KEYS),
         "thp_swpout": end.get("thp_swpout", 0) - start.get("thp_swpout", 0),
         "thp_swpout_fallback": end.get("thp_swpout_fallback", 0) - start.get("thp_swpout_fallback", 0),
-    }
+    })
+    return delta
+
+
+def _delta(vmstat_delta: Dict[str, Optional[int]], key: str) -> int:
+    value = vmstat_delta.get(key, 0)
+    return int(value or 0)
+
+
+def _order_pair(vmstat_delta: Dict[str, Optional[int]], prefix: str) -> tuple[int, int]:
+    return _delta(vmstat_delta, f"{prefix}_order0"), _delta(vmstat_delta, f"{prefix}_order2")
+
+
+def _folded_pages(order0: int, order2: int) -> int:
+    return order0 + order2 * 4
+
+
+def _ratio(num: int, den: int) -> str:
+    if den <= 0:
+        return "N/A"
+    return f"{num / den:.6f}"
+
+
+def _gib_from_pages(pages: int) -> str:
+    return f"{pages * 4096 / (1024 ** 3):.2f}"
+
+
+def _alloc_table_row(name: str, order0: int, order2: int, base_pages: Optional[int] = None) -> str:
+    folios = order0 + order2
+    pages = _folded_pages(order0, order2)
+    base = pages if base_pages is None else base_pages
+    return (
+        f"| {name} | {order0} | {order2} | {folios} | {pages} | "
+        f"{_gib_from_pages(pages)} | {_ratio(order2, folios)} | "
+        f"{_ratio(order2 * 4, pages)} | {_ratio(pages, base)} |"
+    )
+
+
+def _append_alloc_breakdown(lines: List[str], title: str, rows: List[tuple[str, int, int]], base_pages: Optional[int] = None) -> None:
+    lines.extend([
+        f"## {title}",
+        "| item | order0_folios | order2_folios | total_folios | folded_4k_pages | folded_GiB | order2_folio_ratio | order2_page_ratio | page_share |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ])
+    for name, order0, order2 in rows:
+        lines.append(_alloc_table_row(name, order0, order2, base_pages))
+    lines.append("")
 
 
 def write_summary(derived_csv: Path, out_md: Path,
@@ -226,6 +310,37 @@ def write_summary(derived_csv: Path, out_md: Path,
         if swapout_total_pages > 0:
             order2_swapout_page_ratio = order2_swapout_pages / swapout_total_pages
 
+    global_order0 = _delta(vmstat_delta, "alloc_success_order0")
+    global_order2 = _delta(vmstat_delta, "alloc_success_order2")
+    global_pages = _folded_pages(global_order0, global_order2)
+    vma_order0 = _delta(vmstat_delta, "vma_anon_alloc_order0_total")
+    vma_order2 = _delta(vmstat_delta, "vma_anon_alloc_order2_total")
+    file_order0 = _delta(vmstat_delta, "file_alloc_order0_total")
+    file_order2 = _delta(vmstat_delta, "file_alloc_order2_total")
+    vma_pages = _folded_pages(vma_order0, vma_order2)
+    file_pages = _folded_pages(file_order0, file_order2)
+    unknown_pages = max(0, global_pages - vma_pages - file_pages)
+
+    vma_source_rows = [
+        (name, _delta(vmstat_delta, f"vma_anon_alloc_order0_{name}"),
+         _delta(vmstat_delta, f"vma_anon_alloc_order2_{name}"))
+        for name in VMA_ALLOC_SOURCES
+    ]
+    vma_class_rows = [
+        (name, _delta(vmstat_delta, f"vma_anon_alloc_order0_class_{name}"),
+         _delta(vmstat_delta, f"vma_anon_alloc_order2_class_{name}"))
+        for name in VMA_ALLOC_CLASSES
+    ]
+    file_source_rows = [
+        (name, _delta(vmstat_delta, f"file_alloc_order0_{name}"),
+         _delta(vmstat_delta, f"file_alloc_order2_{name}"))
+        for name in FILE_ALLOC_SOURCES
+    ]
+
+    vma_source_pages = sum(_folded_pages(o0, o2) for _, o0, o2 in vma_source_rows)
+    vma_class_pages = sum(_folded_pages(o0, o2) for _, o0, o2 in vma_class_rows)
+    file_source_pages = sum(_folded_pages(o0, o2) for _, o0, o2 in file_source_rows)
+
     lines: List[str] = [
         "# THP 16KB Anon Fallback Summary\n",
         "## General metrics (end - start)\n",
@@ -235,7 +350,18 @@ def write_summary(derived_csv: Path, out_md: Path,
         f"| anon_fallback | {fallback_total} |",
         f"| fallback_ratio | {ratio_str} |",
         f"| alloc_stall | {_fmt(alloc_stall)} |",
-        f"| compact_stall | {_fmt(compact_stall)} |\n",
+        f"| compact_stall | {_fmt(compact_stall)} |",
+        f"| alloc_success_order0 | {global_order0} |",
+        f"| alloc_success_order2 | {global_order2} |",
+        f"| alloc_success_folded_4k_pages | {global_pages} |",
+        f"| alloc_success_folded_GiB | {_gib_from_pages(global_pages)} |",
+        f"| vma_anon_alloc_folded_4k_pages | {vma_pages} |",
+        f"| file_alloc_folded_4k_pages | {file_pages} |",
+        f"| unclassified_alloc_folded_4k_pages | {unknown_pages} |",
+        f"| vma_source_reconcile_pages | {vma_source_pages - vma_pages} |",
+        f"| vma_class_reconcile_pages | {vma_class_pages - vma_pages} |",
+        f"| file_source_reconcile_pages | {file_source_pages - file_pages} |",
+        "",
         f"| pswpout_pages | {_fmt(pswpout)} |",
         f"| zswpout_pages | {_fmt(zswpout)} |",
         f"| swpout_zero_pages | {_fmt(swpout_zero)} |",
@@ -247,18 +373,47 @@ def write_summary(derived_csv: Path, out_md: Path,
         f"| order0_swapout_pages_est | {_fmt(order0_swapout_pages_est)} |",
         f"| order2_16k_swapout_page_ratio | {order2_swapout_page_ratio:.6f} |" if order2_swapout_page_ratio is not None else "| order2_16k_swapout_page_ratio | N/A |",
         f"| thp_swpout_pmd_folios | {_fmt(thp_swpout)} |",
-        f"| thp_swpout_fallback_pmd_folios | {_fmt(thp_swpout_fallback)} |\n",
+        f"| thp_swpout_fallback_pmd_folios | {_fmt(thp_swpout_fallback)} |",
+        "",
         "- **anon_alloc**: total `anon_fault_alloc` during the experiment (THP stats end - start).",
         "- **anon_fallback**: total `anon_fault_fallback` during the experiment (THP stats end - start).",
         "- **fallback_ratio**: `anon_fallback / (anon_alloc + anon_fallback)`.",
         "- **alloc_stall**: `allocstall_normal + allocstall_movable` from `/proc/vmstat` (end - start).",
         "- **compact_stall**: `compact_stall` from `/proc/vmstat` (end - start).",
+        "- **folded_4k_pages**: order-0 folios count as 1 page and order-2 folios count as 4 pages.",
+        "- **source_reconcile_pages**: source subtotal minus total; expected value is 0 when every counted source is covered.",
         "- **order2_16k_swapout_pages_est**: `4 * (d_swpout + d_zswpout)` from the active 16KB mTHP stats directory.",
         "- **order0_swapout_pages_est**: `swapout_total_pages - order2_16k_swapout_pages_est`; this estimate assumes only 16KB mTHP is enabled and larger mTHP sizes are disabled.",
         "- **order2_16k_swapout_page_ratio**: estimated 16KB mTHP swapout page share among `pswpout + zswpout + swpout_zero`.",
         "",
         "Per-window deltas are available in `derived.csv` and `vmstat_derived.csv`.",
     ]
+
+    lines.extend([
+        "",
+        "## Allocation Stall/Fail Source Matrix",
+        "| event | anon_watermark | file_watermark | anon_fragment | file_fragment | anon_share | file_share |",
+        "|---|---:|---:|---:|---:|---:|---:|",
+    ])
+    fail_anon = _delta(vmstat_delta, "alloc_fail_wmark_anon") + _delta(vmstat_delta, "alloc_fail_fragment_anon")
+    fail_file = _delta(vmstat_delta, "alloc_fail_wmark_file") + _delta(vmstat_delta, "alloc_fail_fragment_file")
+    stall_anon = _delta(vmstat_delta, "alloc_stall_wmark_anon") + _delta(vmstat_delta, "alloc_stall_fragment_anon")
+    stall_file = _delta(vmstat_delta, "alloc_stall_wmark_file") + _delta(vmstat_delta, "alloc_stall_fragment_file")
+    lines.extend([
+        f"| alloc_fail | {_delta(vmstat_delta, 'alloc_fail_wmark_anon')} | {_delta(vmstat_delta, 'alloc_fail_wmark_file')} | {_delta(vmstat_delta, 'alloc_fail_fragment_anon')} | {_delta(vmstat_delta, 'alloc_fail_fragment_file')} | {_ratio(fail_anon, fail_anon + fail_file)} | {_ratio(fail_file, fail_anon + fail_file)} |",
+        f"| alloc_stall | {_delta(vmstat_delta, 'alloc_stall_wmark_anon')} | {_delta(vmstat_delta, 'alloc_stall_wmark_file')} | {_delta(vmstat_delta, 'alloc_stall_fragment_anon')} | {_delta(vmstat_delta, 'alloc_stall_fragment_file')} | {_ratio(stall_anon, stall_anon + stall_file)} | {_ratio(stall_file, stall_anon + stall_file)} |",
+        "",
+    ])
+
+    _append_alloc_breakdown(lines, "Global Allocation Split", [
+        ("global", global_order0, global_order2),
+        ("vma_anon", vma_order0, vma_order2),
+        ("file", file_order0, file_order2),
+        ("unclassified", unknown_pages, 0),
+    ], global_pages)
+    _append_alloc_breakdown(lines, "VMA Anonymous Source Breakdown", vma_source_rows, vma_pages)
+    _append_alloc_breakdown(lines, "VMA Anonymous Class Breakdown", vma_class_rows, vma_pages)
+    _append_alloc_breakdown(lines, "File Allocation Source Breakdown", file_source_rows, file_pages)
 
     out_md.write_text("\n".join(lines) + "\n", encoding="utf-8")
 

@@ -20,9 +20,9 @@ import sys
 from pathlib import Path
 
 
-def run(cmd: list[str], *, cwd: Path | None = None) -> None:
+def run(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
     print("+", " ".join(cmd))
-    subprocess.run(cmd, cwd=str(cwd) if cwd else None, check=True)
+    subprocess.run(cmd, cwd=str(cwd) if cwd else None, env=env, check=True)
 
 
 def die(msg: str, code: int = 2) -> None:
@@ -77,6 +77,7 @@ def main() -> int:
     magisk64_xz = mg / "magisk64.xz"
     init_ld_xz = mg / "init-ld.xz"
     stub_apk = mg / "stub.apk"
+    stub_xz_src = mg / "stub.xz"
 
     for p in [magisk64_xz, init_ld_xz, stub_apk]:
         if not p.exists():
@@ -119,6 +120,9 @@ def main() -> int:
     if vr_cpio.stat().st_size < 1024:
         die("decompressed vr.cpio looks too small; is this the correct fragment?")
 
+    vr_cpio_orig = work / "vr.cpio.orig"
+    shutil.copy2(vr_cpio, vr_cpio_orig)
+
     # Prepare Magisk files expected by boot_patch-style injection
     magisk_xz = work / "magisk.xz"
     if not magisk_xz.exists():
@@ -126,7 +130,10 @@ def main() -> int:
 
     stub_xz = work / "stub.xz"
     if not stub_xz.exists():
-        run(["bash", "-lc", f"{xz} -c -9 '{stub_apk}' > '{stub_xz}'"], cwd=work)
+        if stub_xz_src.exists():
+            shutil.copy2(stub_xz_src, stub_xz)
+        else:
+            run(["bash", "-lc", f"{xz} --check=crc32 -c -9 '{stub_apk}' > '{stub_xz}'"], cwd=work)
 
     # init-ld.xz can be used directly
     init_ld_dst = work / "init-ld.xz"
@@ -151,13 +158,22 @@ def main() -> int:
         f"add 0644 overlay.d/sbin/stub.xz {stub_xz}",
         f"add 0644 overlay.d/sbin/init-ld.xz {init_ld_dst}",
         "patch",
-        "backup vr.cpio.orig",
+        f"backup {vr_cpio_orig}",
         "mkdir 000 .backup",
         f"add 000 .backup/.magisk {config}",
     ]
 
+    patch_env = os.environ.copy()
+    patch_env.update(
+        {
+            "KEEPVERITY": "true",
+            "KEEPFORCEENCRYPT": "true",
+            "RECOVERYMODE": "false",
+        }
+    )
+
     try:
-        run(cmd, cwd=work)
+        run(cmd, cwd=work, env=patch_env)
     except subprocess.CalledProcessError:
         die(
             "magiskboot cpio patch failed. Ensure your magiskboot is host-runnable (linux-x86_64) and matches your artifacts."

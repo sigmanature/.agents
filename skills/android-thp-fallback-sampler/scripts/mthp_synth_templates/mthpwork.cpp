@@ -62,6 +62,7 @@ static std::atomic<uint64_t> g_fork_rounds{0};
 static std::atomic<uint64_t> g_cow_pages_written{0};
 static std::atomic<uint64_t> g_dlopen_ok{0};
 static std::atomic<uint64_t> g_anon_pages_written{0};
+static std::atomic<uint64_t> g_vma_name_failures{0};
 static std::vector<Region> g_regions;
 static std::string g_status;
 
@@ -80,23 +81,34 @@ static int find_int(const std::string& json, const char* key, int def) {
 }
 
 static void name_vma(void* ptr, size_t size, const char* name) {
-    prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, ptr, size, name);
+    if (prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, ptr, size, name) != 0) {
+        g_vma_name_failures.fetch_add(1, std::memory_order_relaxed);
+    }
 }
 
 static void setup_regions(const Config& cfg, int process_index) {
     int vma_count = cfg.vma_count;
-    if (process_index > 0) {
+    if (process_index > 0 && vma_count > 0) {
         vma_count = std::max(32, vma_count / 3);
     }
     size_t region_size = static_cast<size_t>(std::max(4, cfg.vma_size_kb)) * 1024ULL;
     size_t page_size = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+    size_t guard_size = 16ULL * 1024ULL;
     for (int i = 0; i < vma_count; i++) {
-        void* p = mmap(nullptr, region_size, PROT_READ | PROT_WRITE,
+        size_t mapping_size = region_size + guard_size;
+        void* p = mmap(nullptr, mapping_size, PROT_READ | PROT_WRITE,
                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         if (p == MAP_FAILED) continue;
+        void* guard = reinterpret_cast<uint8_t*>(p) + region_size;
+        if (mprotect(guard, guard_size, PROT_NONE) != 0) {
+            munmap(p, mapping_size);
+            continue;
+        }
         char name[64];
         snprintf(name, sizeof(name), "mthp_vma_%05d", i);
         name_vma(p, region_size, name);
+        snprintf(name, sizeof(name), "mthp_guard_%05d", i);
+        name_vma(guard, guard_size, name);
         g_regions.push_back({reinterpret_cast<uint8_t*>(p), region_size, region_size / page_size});
     }
     uint64_t touched = 0;
@@ -107,7 +119,7 @@ static void setup_regions(const Config& cfg, int process_index) {
         }
     }
     g_anon_pages_written.fetch_add(touched, std::memory_order_relaxed);
-    LOGI("regions=%zu region_size=%zu anon_pages_written=%llu process_index=%d", g_regions.size(), region_size, (unsigned long long)touched, process_index);
+    LOGI("regions=%zu region_size=%zu guard_size=%zu anon_pages_written=%llu process_index=%d vma_name_failures=%llu", g_regions.size(), region_size, guard_size, (unsigned long long)touched, process_index, (unsigned long long)g_vma_name_failures.load(std::memory_order_relaxed));
 }
 
 static void scudo_worker(Config cfg, int worker_id, int process_index) {

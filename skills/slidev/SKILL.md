@@ -24,6 +24,16 @@ pnpm run dev          # Start dev server
 pnpm run export       # Export to PDF
 ```
 
+## Export Caveat in Large Repositories
+
+If `slidev export` fails with `ENOSPC: System limit for number of file watchers reached`, do not change the deck content first. Re-run the export with polling enabled:
+
+```bash
+CHOKIDAR_USEPOLLING=1 slidev export slides.md --format pptx --output output.pptx
+```
+
+This avoids inotify watcher exhaustion in large workspaces.
+
 ## Basic Syntax
 
 ```md

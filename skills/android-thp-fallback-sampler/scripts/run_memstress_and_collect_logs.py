@@ -49,7 +49,7 @@ CONFIG = {
     "interval_s": 60,
     "stats_dir": DEFAULT_STATS_DIR,
     "counters": list(DEFAULT_COUNTERS),
-    "use_su": True,
+    "use_su": False,
     "no_network_check": True,
     "device_prepare": {
         "enabled": True,
@@ -63,6 +63,11 @@ CONFIG = {
         "seed": 12345,
         "clear_logcat": True,
         "mode": "launch_only",
+        "synthetic_vma_count_scale": 1.0,
+        "synthetic_anon_vma_size_scale": 1.0,
+        "synthetic_cow_pages_scale": 1.0,
+        "synthetic_filemap_size_scale": 1.0,
+        "synthetic_dlopen_lib_count_scale": 1.0,
     },
     "buddyinfo_interval_s": 5,
     "vmstat_interval_s": 60,
@@ -137,13 +142,15 @@ def resolve_activity(serial: str, pkg: str) -> Optional[str]:
     return None
 
 
-def start_activity(serial: str, component: str) -> str:
+def start_activity(serial: str, component: str, float_extras: Optional[Dict[str, float]] = None) -> str:
     # `adb shell` ultimately goes through the guest shell.  Activity names for
     # nested classes contain `$`, so the component must be quoted as one shell
     # word; passing it as a separate adb argv still lets the guest shell expand `$`.
     shell_cmd = "am start -W -n " + shlex.quote(component)
+    for key, value in (float_extras or {}).items():
+        shell_cmd += " --ef " + shlex.quote(key) + " " + shlex.quote(f"{float(value):.8g}")
     cp = subprocess.run(["adb", "-s", serial, "shell", shell_cmd],
-                        capture_output=True, text=True, timeout=30)
+                        capture_output=True, text=True, timeout=90)
     output = ((cp.stdout or "") + (cp.stderr or "")).strip()
     bad_markers = ["Error:", "Exception", "not found", "does not exist", "result=", "Status: timeout"]
     if cp.returncode != 0 or any(marker in output for marker in bad_markers):
@@ -177,8 +184,9 @@ class StopEvent:
 
 # --------------- interactive ---------------
 
-def launch_and_background(serial: str, component: str, hold_ms: int, mode: str):
-    start_activity(serial, component)
+def launch_and_background(serial: str, component: str, hold_ms: int, mode: str,
+                          float_extras: Optional[Dict[str, float]] = None):
+    start_activity(serial, component, float_extras=float_extras)
     if mode == "interactive":
         time.sleep(0.6)
         interactive_click_loop(serial)
@@ -259,10 +267,163 @@ def load_manifest_args(manifest_path: str) -> dict:
         "seed": ms.get("seed", CONFIG["memstress"]["seed"]),
         "clear_logcat": ms.get("clear_logcat", CONFIG["memstress"]["clear_logcat"]),
         "mode": ms.get("mode", CONFIG["memstress"]["mode"]),
+        "synthetic_vma_count_scale": ms.get("synthetic_vma_count_scale", CONFIG["memstress"]["synthetic_vma_count_scale"]),
+        "synthetic_anon_vma_size_scale": ms.get("synthetic_anon_vma_size_scale", CONFIG["memstress"]["synthetic_anon_vma_size_scale"]),
+        "synthetic_cow_pages_scale": ms.get("synthetic_cow_pages_scale", CONFIG["memstress"]["synthetic_cow_pages_scale"]),
+        "synthetic_filemap_size_scale": ms.get("synthetic_filemap_size_scale", CONFIG["memstress"]["synthetic_filemap_size_scale"]),
+        "synthetic_dlopen_lib_count_scale": ms.get("synthetic_dlopen_lib_count_scale", CONFIG["memstress"]["synthetic_dlopen_lib_count_scale"]),
         "buddyinfo_interval_s": cfg.get("buddyinfo_interval_s", CONFIG["buddyinfo_interval_s"]),
         "vmstat_interval_s": cfg.get("vmstat_interval_s", CONFIG["vmstat_interval_s"]),
         "packages": ms.get("packages", []),
     }
+
+
+# --------------- device-side cycle runner generation ---------------
+
+def _generate_device_cycle_script(
+    *,
+    packages: List[str],
+    components: List[str],
+    max_cycles: int,
+    burst_size: int,
+    hold_ms: int,
+    launch_gap_ms: int,
+    cycle_sleep_ms: int,
+    seed: int,
+    mode: str,
+    float_extras: Dict[str, float],
+) -> str:
+    """Generate a shell script to run memstress cycles on-device."""
+    extras_args = ""
+    for k, v in float_extras.items():
+        extras_args += " --ef " + shlex.quote(k) + " " + shlex.quote(f"{v:.8g}")
+
+    # Match the historical host-side algorithm exactly: one persistent
+    # random.Random(seed), shuffle a fresh copy of components every cycle, then
+    # launch order[:burst_size].  Do this on host and write the concrete order
+    # into the device script so Android sh does not need to reimplement Python's
+    # Mersenne Twister shuffle.
+    rng = random.Random(seed)
+    cycle_cases: List[str] = []
+    for cycle in range(1, max_cycles + 1):
+        order = list(components)
+        rng.shuffle(order)
+        selected = order[:max(1, burst_size)]
+        argv = " ".join(shlex.quote(comp) for comp in selected)
+        cycle_cases.append(f"  {cycle}) set -- {argv} ;;")
+    cycle_case_body = "\n".join(cycle_cases)
+
+    script = f"""#!/system/bin/sh
+# Auto-generated memstress cycle runner
+echo -1000 > /proc/self/oom_score_adj
+
+LOG=/data/local/tmp/memstress_cycles.tsv
+EVENTS=/data/local/tmp/memstress_events.tsv
+DONE=/data/local/tmp/memstress_done
+STOP=/data/local/tmp/memstress_stop
+rm -f "$LOG" "$EVENTS" "$DONE" "$STOP"
+
+MAX_CYCLES={max_cycles}
+BURST_SIZE={burst_size}
+HOLD_MS={hold_ms}
+LAUNCH_GAP_MS={launch_gap_ms}
+CYCLE_SLEEP_MS={cycle_sleep_ms}
+SEED={seed}
+MODE={shlex.quote(mode)}
+
+sanitize_one_line() {{
+  printf '%s' "$1" | tr '\\015\\012\\011' '   ' | cut -c 1-400
+}}
+
+sleep_ms() {{
+  ms=$1
+  [ "$ms" -le 0 ] && return 0
+  if command -v usleep >/dev/null 2>&1; then
+    usleep $((ms * 1000))
+    return $?
+  fi
+  if command -v toybox >/dev/null 2>&1; then
+    toybox usleep $((ms * 1000))
+    return $?
+  fi
+  echo "missing_usleep ms=$ms" >> "$EVENTS"
+  return 97
+}}
+
+if [ "$MODE" != "launch_only" ]; then
+  echo "unsupported_mode=$MODE" > "$DONE"
+  exit 96
+fi
+
+total_ok=0
+total_err=0
+
+for cycle in $(seq 1 $MAX_CYCLES); do
+  [ -e "$STOP" ] && {{ echo "stopped cycle=$cycle" > "$DONE"; exit 143; }}
+  cycle_start_ts=$(date +%s)
+  human_ts=$(date '+%Y-%m-%d %H:%M:%S')
+
+  case "$cycle" in
+{cycle_case_body}
+  *) set -- ;;
+  esac
+
+  ok=0
+  err=0
+  pos=0
+  total_this_cycle=$#
+
+  for comp in "$@"; do
+    [ -e "$STOP" ] && {{ echo "stopped cycle=$cycle" > "$DONE"; exit 143; }}
+    pos=$((pos + 1))
+    output=$(am start -W -n "$comp"{extras_args} 2>&1)
+    rc=$?
+    bad=0
+    case "$output" in
+      *"Error:"*|*"Exception"*|*"not found"*|*"does not exist"*|*"result="*|*"Status: timeout"*) bad=1 ;;
+    esac
+    if [ $rc -eq 0 ] && [ $bad -eq 0 ]; then
+      ok=$((ok+1))
+      printf '%s\tok\t%s\t%s\t\n' "$cycle" "$comp" "$rc" >> "$EVENTS"
+      if ! sleep_ms "$HOLD_MS"; then
+        echo "missing_sleep_helper hold_ms=$HOLD_MS" > "$DONE"
+        exit 97
+      fi
+      input keyevent KEYCODE_HOME >/dev/null 2>&1
+    else
+      err=$((err+1))
+      msg=$(sanitize_one_line "$output")
+      printf '%s\terror\t%s\t%s\t%s\n' "$cycle" "$comp" "$rc" "$msg" >> "$EVENTS"
+    fi
+    if [ $pos -lt $total_this_cycle ]; then
+      if ! sleep_ms "$LAUNCH_GAP_MS"; then
+        echo "missing_sleep_helper launch_gap_ms=$LAUNCH_GAP_MS" > "$DONE"
+        exit 97
+      fi
+    fi
+  done
+
+  printf '%s\t%s\t%s\t%s\t%s\n' "$cycle" "$cycle_start_ts" "$human_ts" "$ok" "$err" >> "$LOG"
+
+  total_ok=$((total_ok + ok))
+  total_err=$((total_err + err))
+
+  if [ $err -gt 0 ] || [ $ok -eq 0 ]; then
+    echo "failed_launch_gate cycle=$cycle ok=$ok err=$err" > "$DONE"
+    exit 11
+  fi
+
+  if [ $cycle -lt $MAX_CYCLES ]; then
+    if ! sleep_ms "$CYCLE_SLEEP_MS"; then
+      echo "missing_sleep_helper cycle_sleep_ms=$CYCLE_SLEEP_MS" > "$DONE"
+      exit 97
+    fi
+  fi
+done
+
+echo "total_cycles=$MAX_CYCLES total_ok=$total_ok total_err=$total_err" > "$DONE"
+"""
+    return script
 
 
 # --------------- main per-device run ---------------
@@ -296,6 +457,11 @@ def run_one_device(serial: str, out_dir: Path, packages: List[str],
                                   "hold_ms": int(args.hold_ms), "launch_gap_ms": int(args.launch_gap_ms),
                                   "cycle_sleep_ms": int(args.cycle_sleep_ms),
                                   "seed": int(args.seed), "mode": str(args.mode),
+                                  "synthetic_vma_count_scale": float(args.synthetic_vma_count_scale),
+                                  "synthetic_anon_vma_size_scale": float(args.synthetic_anon_vma_size_scale),
+                                  "synthetic_cow_pages_scale": float(args.synthetic_cow_pages_scale),
+                                  "synthetic_filemap_size_scale": float(args.synthetic_filemap_size_scale),
+                                  "synthetic_dlopen_lib_count_scale": float(args.synthetic_dlopen_lib_count_scale),
                                   "clear_logcat": bool(args.clear_logcat)},
                    "buddyinfo_interval_s": int(args.buddyinfo_interval_s),
                    "vmstat_interval_s": int(args.vmstat_interval_s)},
@@ -425,6 +591,7 @@ def run_one_device(serial: str, out_dir: Path, packages: List[str],
         logcat_handle = start_logcat_stream(
             serial, memstress_out,
             clear_logcat=bool(args.clear_logcat),
+            filename=f"logcat_{time.strftime('%Y%m%d_%H%M%S')}.txt",
             line_callback=_on_logcat_line,
             stop_event=stop_event)
     else:
@@ -439,55 +606,177 @@ def run_one_device(serial: str, out_dir: Path, packages: List[str],
     cycle_sleep_ms = int(args.cycle_sleep_ms)
     burst_size = max(1, int(args.burst_size))
     mode = str(args.mode)
+    synthetic_float_extras: Dict[str, float] = {}
+    if float(args.synthetic_vma_count_scale) != 1.0:
+        synthetic_float_extras["zz_mthp_vma_count_scale"] = float(args.synthetic_vma_count_scale)
+    if float(args.synthetic_anon_vma_size_scale) != 1.0:
+        synthetic_float_extras["zz_mthp_anon_vma_size_scale"] = float(args.synthetic_anon_vma_size_scale)
+    if float(args.synthetic_cow_pages_scale) != 1.0:
+        synthetic_float_extras["zz_mthp_cow_pages_scale"] = float(args.synthetic_cow_pages_scale)
+    if float(args.synthetic_filemap_size_scale) != 1.0:
+        synthetic_float_extras["zz_mthp_filemap_size_scale"] = float(args.synthetic_filemap_size_scale)
+    if float(args.synthetic_dlopen_lib_count_scale) != 1.0:
+        synthetic_float_extras["zz_mthp_dlopen_lib_count_scale"] = float(args.synthetic_dlopen_lib_count_scale)
 
     rng = random.Random(seed)
     cycle_log_f = (memstress_out / "cycle_log.jsonl").open("w", encoding="utf-8")
     cycle_start_ts: List[float] = []  # per-cycle wall-clock entry timestamps
     launch_failures: List[str] = []
 
+    # --- generate and push device-side cycle runner script ---
+    device_script = _generate_device_cycle_script(
+        packages=packages,
+        components=components,
+        max_cycles=max_cycles,
+        burst_size=burst_size,
+        hold_ms=hold_ms,
+        launch_gap_ms=launch_gap_ms,
+        cycle_sleep_ms=cycle_sleep_ms,
+        seed=seed,
+        mode=mode,
+        float_extras=synthetic_float_extras,
+    )
+    local_script = memstress_out / "device_cycle_runner.sh"
+    local_script.write_text(device_script, encoding="utf-8")
+
+    # push and start with retries (adb may be transiently unavailable)
+    started_device_runner = False
+    for _attempt in range(5):
+        try:
+            push_cp = subprocess.run(["adb", "-s", serial, "push", str(local_script),
+                                      "/data/local/tmp/device_cycle_runner.sh"],
+                                     capture_output=True, text=True, timeout=60)
+            if push_cp.returncode != 0:
+                raise RuntimeError((push_cp.stdout or "") + (push_cp.stderr or ""))
+            start_cp = subprocess.run(["adb", "-s", serial, "shell",
+                                       "chmod 755 /data/local/tmp/device_cycle_runner.sh && "
+                                       "rm -f /data/local/tmp/memstress_done "
+                                       "/data/local/tmp/memstress_stop "
+                                       "/data/local/tmp/memstress_cycles.tsv "
+                                       "/data/local/tmp/memstress_events.tsv && "
+                                       "(setsid /data/local/tmp/device_cycle_runner.sh "
+                                       "</dev/null >/dev/null 2>&1 &)"],
+                                      capture_output=True, text=True, timeout=60)
+            if start_cp.returncode != 0:
+                raise RuntimeError((start_cp.stdout or "") + (start_cp.stderr or ""))
+            started_device_runner = True
+            break
+        except Exception as e:
+            print(f"[{serial}] push/start attempt {_attempt+1} failed: {e}", file=sys.stderr)
+            time.sleep(10)
+    if not started_device_runner:
+        raise RuntimeError(f"failed to push/start device cycle runner on {serial}")
+    print(f"[{serial}] device cycle runner started (max_cycles={max_cycles})", file=sys.stderr)
+
+    # --- poll for completion (no hard timeout, just wait) ---
+    poll_interval_s = 10
+    last_lines = 0
+    while True:
+        time.sleep(poll_interval_s)
+        if stop_event.is_set():
+            subprocess.run(["adb", "-s", serial, "shell", "touch /data/local/tmp/memstress_stop"],
+                           capture_output=True, timeout=15)
+        # check done marker
+        try:
+            done_out = subprocess.run(
+                ["adb", "-s", serial, "shell", "cat /data/local/tmp/memstress_done 2>/dev/null"],
+                capture_output=True, text=True, timeout=15).stdout.strip()
+        except Exception:
+            done_out = ""
+        if done_out:
+            print(f"[{serial}] device cycle runner completed: {done_out}", file=sys.stderr)
+            break
+        # progress check
+        try:
+            lines_out = subprocess.run(
+                ["adb", "-s", serial, "shell", "wc -l < /data/local/tmp/memstress_cycles.tsv 2>/dev/null"],
+                capture_output=True, text=True, timeout=15).stdout.strip()
+            cur_lines = int(lines_out) if lines_out.isdigit() else 0
+        except Exception:
+            cur_lines = last_lines  # adb temporarily unavailable, keep going
+        if cur_lines > last_lines:
+            last_lines = cur_lines
+            if cur_lines % 10 == 0:
+                print(f"[{serial}] device cycles: {cur_lines}/{max_cycles}", file=sys.stderr)
+
+    # --- pull results and parse ---
     try:
-        for cycle in range(1, max_cycles + 1):
-            if stop_event.is_set():
-                break
+        subprocess.run(["adb", "-s", serial, "pull",
+                        "/data/local/tmp/memstress_cycles.tsv",
+                        str(memstress_out / "device_cycles.tsv")],
+                       capture_output=True, timeout=30)
+        subprocess.run(["adb", "-s", serial, "pull",
+                        "/data/local/tmp/memstress_events.tsv",
+                        str(memstress_out / "device_events.tsv")],
+                       capture_output=True, timeout=30)
+        subprocess.run(["adb", "-s", serial, "pull",
+                        "/data/local/tmp/memstress_done",
+                        str(memstress_out / "device_done.txt")],
+                       capture_output=True, timeout=30)
+    except Exception:
+        pass
 
-            cycle_start_ts.append(time.time())
+    # parse device TSV logs into the historical cycle_log.jsonl shape.
+    events_by_cycle: Dict[int, Dict[str, List[str]]] = {}
+    events_path = memstress_out / "device_events.tsv"
+    if events_path.exists():
+        for line in events_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            fields = line.split("\t", 4)
+            if len(fields) < 4:
+                continue
+            try:
+                cycle_num = int(fields[0])
+            except ValueError:
+                continue
+            kind, comp, rc = fields[1], fields[2], fields[3]
+            output = fields[4] if len(fields) > 4 else ""
+            entry = events_by_cycle.setdefault(cycle_num, {"launched": [], "errors": []})
+            if kind == "ok":
+                entry["launched"].append(comp)
+            elif kind == "error":
+                entry["errors"].append(
+                    f"{comp}:am start failed for {comp}: rc={rc} output={output[:400]}")
+            else:
+                entry["errors"].append(line)
 
-            # shuf order for this cycle
-            order = list(components)
-            rng.shuffle(order)
-
-            launched: List[str] = []
-            errors: List[str] = []
-            for i, comp in enumerate(order[:burst_size]):
-                if stop_event.is_set():
-                    break
-                try:
-                    launch_and_background(serial, comp, hold_ms, mode)
-                    launched.append(comp)
-                except Exception as e:
-                    errors.append(f"{comp}:{e}")
-                if i < burst_size - 1:
-                    time.sleep(max(0, launch_gap_ms) / 1000.0)
-
-            cycle_row = {"cycle": cycle, "launched": launched, "errors": errors,
-                         "ts": time.strftime("%Y-%m-%d %H:%M:%S")}
+    device_log_path = memstress_out / "device_cycles.tsv"
+    if device_log_path.exists():
+        for line in device_log_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            fields = line.split("\t")
+            if len(fields) < 5:
+                continue
+            try:
+                cycle_num = int(fields[0])
+                ts_epoch = float(fields[1])
+                ok_count = int(fields[3])
+                err_count = int(fields[4])
+            except ValueError:
+                continue
+            ts_text = fields[2]
+            cycle_start_ts.append(ts_epoch)
+            event = events_by_cycle.get(cycle_num, {"launched": [], "errors": []})
+            launched_list = event["launched"]
+            errors_list = event["errors"]
+            if err_count > 0 and not errors_list:
+                errors_list = [f"cycle {cycle_num}: {err_count} errors"]
+            cycle_row = {"cycle": cycle_num, "launched": launched_list,
+                         "errors": errors_list, "ts": ts_text}
             cycle_log_f.write(json.dumps(cycle_row, ensure_ascii=False) + "\n")
             cycle_log_f.flush()
-
-            if errors or not launched:
-                launch_failures.extend(errors or ["no components launched"])
-                print(f"[{serial}] launch gate failed at cycle {cycle}: launched={len(launched)} errors={len(errors)}", file=sys.stderr)
+            if errors_list or ok_count == 0 or not launched_list:
+                launch_failures.extend(errors_list or ["no components launched"])
+                print(f"[{serial}] launch gate failed at cycle {cycle_num}: "
+                      f"launched={len(launched_list)} errors={len(errors_list)}", file=sys.stderr)
                 break
 
-            if cycle % 10 == 0:
-                print(f"[{serial}] cycle {cycle}/{max_cycles} launched={len(launched)}")
+    done_path = memstress_out / "device_done.txt"
+    if done_path.exists():
+        done_text = done_path.read_text(encoding="utf-8", errors="ignore").strip()
+        if done_text and not done_text.startswith("total_cycles=") and not launch_failures:
+            launch_failures.append(done_text)
 
-            if cycle < max_cycles:
-                time.sleep(max(0, cycle_sleep_ms) / 1000.0)
-
-    finally:
-        cycle_log_f.close()
-        local_stop.set()
+    cycle_log_f.close()
+    local_stop.set()
 
     # --- cycle timing stats ---
     if len(cycle_start_ts) >= 2:
@@ -598,6 +887,21 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--cycle-sleep-ms", type=int, default=CONFIG["memstress"]["cycle_sleep_ms"])
     p.add_argument("--seed", type=int, default=CONFIG["memstress"]["seed"])
     p.add_argument("--mode", choices=["launch_only", "interactive"], default=CONFIG["memstress"]["mode"])
+    p.add_argument("--synthetic-vma-count-scale", type=float,
+                   default=CONFIG["memstress"]["synthetic_vma_count_scale"],
+                   help="Runtime scale for synthetic APK vma_count; >=0, old positive counts keep at least one VMA when scale >0.")
+    p.add_argument("--synthetic-anon-vma-size-scale", type=float,
+                   default=CONFIG["memstress"]["synthetic_anon_vma_size_scale"],
+                   help="Runtime scale for synthetic APK anonymous VMA size; >0, rounded in app to 16KB granularity.")
+    p.add_argument("--synthetic-cow-pages-scale", type=float,
+                   default=CONFIG["memstress"]["synthetic_cow_pages_scale"],
+                   help="Runtime scale for synthetic APK cow_pages_per_child; >=0, capped in app to resident anonymous pages.")
+    p.add_argument("--synthetic-filemap-size-scale", type=float,
+                   default=CONFIG["memstress"]["synthetic_filemap_size_scale"],
+                   help="Runtime scale for synthetic APK filemap_file_mb; >0, keeps filemap thread/VMA count unchanged.")
+    p.add_argument("--synthetic-dlopen-lib-count-scale", type=float,
+                   default=CONFIG["memstress"]["synthetic_dlopen_lib_count_scale"],
+                   help="Runtime scale for synthetic APK dlopen_lib_count; >=0, old positive counts keep at least one library when scale >0.")
     p.add_argument("--clear-logcat", "--no-clear-logcat", dest="clear_logcat",
                    action=argparse.BooleanOptionalAction, default=CONFIG["memstress"]["clear_logcat"])
     p.add_argument("--no-network-check", action="store_true", default=CONFIG["no_network_check"],
@@ -646,6 +950,13 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
                 setattr(args, "counters", v)
             elif getattr(args, k, None) == p.get_default(k):
                 setattr(args, k, v)
+
+    if args.synthetic_anon_vma_size_scale <= 0:
+        raise SystemExit("--synthetic-anon-vma-size-scale must be > 0")
+    if args.synthetic_cow_pages_scale < 0:
+        raise SystemExit("--synthetic-cow-pages-scale must be >= 0")
+    if args.synthetic_filemap_size_scale <= 0:
+        raise SystemExit("--synthetic-filemap-size-scale must be > 0")
 
     return args
 

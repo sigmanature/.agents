@@ -1,25 +1,5 @@
 # AGENTS.md
 
-## Purpose
-
-Use persistent skill governance.
-Finish the current task and turn reusable trial-and-error into durable assets:
-- existing skills
-- new skills when clearly justified
-- reusable scripts
-- references and troubleshooting notes
-
-Prefer durable accumulation over one-off completion.
-
-## Start Gate
-
-Before substantive work, determine:
-- governing target: existing skill / new skill candidate / script / reference / none yet
-- expected reuse likelihood: likely / unlikely
-- initial landing zone if reuse is likely
-
-If key context is missing, ask once at the start with one consolidated question.
-
 ## Parallelism Rule
 
 Do not treat every task as a subagent task.
@@ -68,6 +48,57 @@ Good default externalization targets:
 
 Do not externalize open-ended bug analysis, hypothesis generation, or matrix judgment as if they were SOP tasks.
 
+## Per-Task Self-Check Table
+
+When working on multi-step experiments with dynamic parameters (kernel knobs, launch flags, sysctl values, profile settings, manifest configs), do not rely on skill defaults or context memory alone. Skill defaults are static; per-task parameter combinations are dynamic and drift across sessions.
+
+The AI MUST maintain a per-task self-check parameter table as a structured file on disk. This table is the authoritative record of "what switches are active in this run, which script owns verification, and whether verification passed."
+
+### Table Location
+
+`<experiment-root>/.worklog/TASK_CHECKPOINT.md` or `<experiment-root>/CHECKPOINT.md`.
+
+### Table Schema
+
+| Column | Meaning |
+|---|---|
+| Parameter | Name of the knob (RESUME, `uffd_mfill_order2`, zram size, ...) |
+| Value | Current active value for this run |
+| Domain | Where this parameter lives (kernel cmdline, guest sysfs, CVD launch, manifest, ...) |
+| Self-Check | How to verify the value is actually active at runtime (exact command or log pattern) |
+| Owner Script | The script responsible for setting AND logging this parameter |
+| Status | `ok` / `missing_log` / `failed` / `unknown` |
+
+### Rules
+
+1. **Create on first session.** If the experiment has 3+ dynamic parameters that differ from skill defaults, create the table before any script execution.
+
+2. **Read table before operating.** AI MUST read the table before launching, installing, building, or running tests. The table overrides skill defaults and memory. Do not rely on "the skill says RESUME=true" — read the table.
+
+3. **Table guides script implementation.** Status `missing_log` means the owner script does not yet log or self-check that parameter. This is the actionable signal: add self-check logging to that script, then mark status `ok`. Every row with `missing_log` is a coding task.
+
+4. **Dynamic growth.** When a new parameter is discovered mid-experiment, add a row immediately with status `unknown` or `missing_log`. Do not wait for a natural break.
+
+5. **Survives context compression.** Because the table is a structured file on disk, a new AI session or compressed context can recover the full parameter state by reading the table. No parameter should exist only in the AI's context memory.
+
+6. **Owner script builds the mapping.** Every parameter must have exactly one owner script. If no script exists yet, the status is `unknown` and the next action is to write or designate the owner script.
+
+7. **Audit at task end.** When the experiment concludes, the table serves as the audit record — which parameters were active, verified by which scripts, and any unresolved `missing_log` or `failed` items.
+
+### Example
+
+```markdown
+| Parameter | Value | Domain | Self-Check | Owner Script | Status |
+|---|---|---|---|---|---|
+| RESUME | true | CVD launch | launch.log 无 overlay wipe 行 | cvd_launch_with_adb_proxy.sh | ok |
+| uffd_mfill_order2 | 1 (B) / 0 (A) | kernel cmdline | /proc/cmdline grep | cvd_launch wrapper | ok |
+| MEMORY_MB | 8192 | CVD launch | guest MemTotal ≈ 8.1 GB | cvd_launch_with_adb_proxy.sh | ok |
+| zram size | 8G | guest sysfs | cat /sys/block/zram0/disksize | prepare_cell_device.sh | missing_log |
+| zram comp | lzo-rle | guest sysfs | cat /sys/block/zram0/comp_algorithm | prepare_cell_device.sh | missing_log |
+| kswapd_order2_threshold | 2048 | guest sysfs | cat /sys/module/kernel/parameters/kswapd_order2_threshold | kswapd_grid_search_b16k.sh | missing_log |
+| burst_size | 4 | manifest | run_manifest.json burst_size field | memstress runner | ok |
+```
+
 ## Lightweight Acceptance Default
 
 For bounded externalized tasks, default acceptance must be lightweight.
@@ -95,50 +126,6 @@ Escalate to deep acceptance only when:
 
 Do not let acceptance become a second copy of the original task unless there is concrete reason.
 
-## Operating Model
-
-Use two lanes:
-- Main lane: inspect, edit, run, fix, validate.
-- Governance lane: capture repeated commands, pitfalls, workflow changes, and reusable validation.
-
-When the main lane is blocked on long-running work, use idle time for notes or drafts.
-Do not let governance work delay repair, and do not edit the same file concurrently from two lanes.
-
-## Workflow-First Rule
-
-If a finding changes future execution order, gating, fallback, or validation, do not leave it only as notes or references.
-Rewrite it into the owning workflow.
-
-Use this fixed format in the owning skill or governing rule:
-
-## Workflow Contract
-
-### Main Workflow
-1. Default step 1
-2. Default step 2
-3. Validation
-4. Report / handoff
-
-### Decision Table
-| Phase | Trigger / Symptom | Action | Verify | On Failure | Workflow Effect |
-|---|---|---|---|---|---|
-| Preflight | condition | action | proof | fallback | block / replace / branch / continue |
-
-### Output Contract
-- phase reached:
-- decision path taken:
-- verification evidence:
-- fallback used:
-- unresolved blocker:
-- next workflow step:
-
-Rules:
-- `Main Workflow` is the default linear path only.
-- `Decision Table` is for branches, gates, failure modes, and fallback.
-- `Output Contract` defines how execution is reported back.
-- Every workflow-affecting finding must land in exactly one `Main Workflow` step or one `Decision Table` row.
-- If a finding is promoted only to `references/`, state why it does not affect execution order.
-
 ## Parallel Work Contract
 
 Prefer `multi_tool_use.parallel` for independent read-only discovery or verification.
@@ -162,56 +149,6 @@ Do not parallelize:
 - commands that share logs, ports, devices, or temp paths
 - commands whose outputs depend on each other
 
-## .worklog
-
-Do not rely on memory alone for trial-and-error.
-Externalize reusable discoveries during the task.
-
-Preferred files:
-- `.worklog/governance-notes.md`
-- `.worklog/skill-patch-draft.md`
-
-Recommended staging shape:
-
-### Workflow Candidate
-- owning skill:
-- phase:
-- trigger / symptom:
-- action:
-- verify:
-- fallback:
-- workflow effect:
-- promote to:
-- status: draft / promoted / discard / defer
-
-Also record when useful:
-- repeated command sequence
-- reusable failed attempt
-- successful workaround
-- environment caveat
-- validation procedure
-
-`.worklog/` is staging only, not a final landing zone.
-
-## Promotion Rules
-
-Every `.worklog` item must end as exactly one of:
-1. discard
-2. promote to an existing skill
-3. promote to a new skill only when clearly distinct
-
-Promotion order:
-1. repeated deterministic procedure -> script
-2. reusable caveat / workaround / failure mode -> reference
-3. workflow-affecting finding -> `Workflow Contract`
-4. if scripts or references change skill usage, update the owning `SKILL.md`
-5. only create a new skill when the capability is clearly separate
-
-Path rules:
-- create or modify user-level skills in `~/.agents/skills`
-- do not create repo-local `.agents/skills` by default
-- if a prompt mentions `.agents/*`, treat it as user-level unless the task is truly repo-bound
-
 ## Long time run scripts writing rules
 | Rule | Requirement |
 |---|---|
@@ -219,25 +156,5 @@ Path rules:
 | Single instance | Use `flock` or an equivalent lock. On start, detect an existing live run and **fail or stop it first**. Never stack runs. |
 | Exact process control | Record and manage **PID/PGID**. Use them for `start/stop/status/restart`. Do **not** rely on `pkill -f` / `pgrep -f` as the primary control method. |
 | Signal-safe cleanup | Install `trap` for `INT TERM HUP EXIT`. Cleanup must be **idempotent**: send `TERM`, wait with timeout, then `KILL` if needed, and remove lock/pid/state files. |
-| Real startup check | “Process started” is **not** “service ready”. Require a **readiness check with timeout** before declaring success. |
+| Real startup check | "Process started" is **not** "service ready". Require a **readiness check with timeout** before declaring success. |
 | Durable state | Persist logs, exit code, start time, and stop reason to disk. `status` must use **PID/PGID + state/heartbeat**, not fragile text matching. |
-
-## Final Governance Gate
-
-Before finishing, check:
-- Should an existing skill be improved first?
-- Should a repeated command become a script?
-- Should an error or workaround become a reference?
-- Did any finding change the workflow and get rewritten into `Workflow Contract`?
-- Were all `.worklog` items triaged?
-- Was the owning skill updated when scripts or references changed?
-
-Do not leave reusable knowledge only in `.worklog`.
-Before the final response, every `.worklog` item must be promoted, discarded, or explicitly deferred with a reason.
-
-## Final Summary
-
-When relevant, include:
-- reusable knowledge found
-- what was promoted to workflow / script / reference / skill
-- what was deferred and why
