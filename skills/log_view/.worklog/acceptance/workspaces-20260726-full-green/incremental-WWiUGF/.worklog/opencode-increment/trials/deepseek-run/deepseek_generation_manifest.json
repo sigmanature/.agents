@@ -1,0 +1,14 @@
+{
+  "generator": "opencode-bounded-test-fixture",
+  "model": "deepseek-v4-flash",
+  "file_counts": {
+    "csv": 30,
+    "tsv": 30,
+    "md": 25,
+    "json": 25,
+    "log": 10,
+    "manifest": 1
+  },
+  "total": 121,
+  "timestamp": "2026-07-26T10:00:00Z"
+}

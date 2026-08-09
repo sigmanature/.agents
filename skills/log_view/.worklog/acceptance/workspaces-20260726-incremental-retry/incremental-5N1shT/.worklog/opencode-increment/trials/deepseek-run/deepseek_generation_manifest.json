@@ -1,0 +1,14 @@
+{
+  "model": "deepseek-v4-flash",
+  "total_files": 121,
+  "files": {
+    "csv": 30,
+    "tsv": 30,
+    "md": 25,
+    "json": 25,
+    "log": 10,
+    "manifest": 1
+  },
+  "generated_at": "2026-07-26T00:00:00Z",
+  "description": "DeepSeek incremental retry acceptance test fixture"
+}

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
 import re
 import shlex
@@ -438,6 +439,9 @@ def run_one_device(serial: str, out_dir: Path, packages: List[str],
     stats_dir = args.stats_dir or auto_detect_stats_dir(serial, use_su)
     counters = [c.strip() for c in str(args.counters).split(",") if c.strip()] or list(CONFIG["counters"])
     interval_s = max(1, int(args.interval_s))
+    heartbeat_timeout_s = int(os.environ.get("MEMSTRESS_HEARTBEAT_TIMEOUT_SEC", "0") or "0")
+    if heartbeat_timeout_s < 0:
+        raise RuntimeError("MEMSTRESS_HEARTBEAT_TIMEOUT_SEC must be >= 0")
 
     manifest = {
         "serial": serial,
@@ -458,7 +462,9 @@ def run_one_device(serial: str, out_dir: Path, packages: List[str],
                                   "synthetic_dlopen_lib_count_scale": float(args.synthetic_dlopen_lib_count_scale),
                                   "clear_logcat": bool(args.clear_logcat)},
                    "buddyinfo_interval_s": int(args.buddyinfo_interval_s),
-                   "vmstat_interval_s": int(args.vmstat_interval_s)},
+                   "vmstat_interval_s": int(args.vmstat_interval_s),
+                   "heartbeat_interval_cycles": 10,
+                   "heartbeat_timeout_s": heartbeat_timeout_s},
     }
     write_run_manifest(out_dir / "run_manifest.json", manifest)
 
@@ -484,9 +490,10 @@ def run_one_device(serial: str, out_dir: Path, packages: List[str],
     post_cmd = getattr(args, 'post_prepare_cmd', None)
     if post_cmd:
         print(f"[{serial}] post-prepare: {post_cmd}")
-        subprocess.run(
-            ["adb", "-s", serial, "shell", f"su -c '{post_cmd}'"],
-            capture_output=True, text=True, timeout=30)
+        try:
+            adb_shell(serial, post_cmd, use_su=use_su, timeout_s=30, check=True)
+        except (RuntimeError, subprocess.TimeoutExpired) as error:
+            raise RuntimeError(f"post-prepare hook failed: {error}") from error
 
     # --- vmstat baseline snapshot (before workload) ---
     vmstat_start = record_vmstat_start(serial, out_dir, use_su)
@@ -660,9 +667,11 @@ def run_one_device(serial: str, out_dir: Path, packages: List[str],
         raise RuntimeError(f"failed to push/start device cycle runner on {serial}")
     print(f"[{serial}] device cycle runner started (max_cycles={max_cycles})", file=sys.stderr)
 
-    # --- poll for completion (no hard timeout, just wait) ---
+    # --- poll for completion with an optional 10-cycle heartbeat timeout ---
     poll_interval_s = 10
     last_lines = 0
+    last_heartbeat_bucket = 0
+    last_heartbeat_ts = time.monotonic()
     while True:
         time.sleep(poll_interval_s)
         if stop_event.is_set():
@@ -688,8 +697,25 @@ def run_one_device(serial: str, out_dir: Path, packages: List[str],
             cur_lines = last_lines  # adb temporarily unavailable, keep going
         if cur_lines > last_lines:
             last_lines = cur_lines
-            if cur_lines % 10 == 0:
+            heartbeat_bucket = cur_lines // 10
+            if heartbeat_bucket > last_heartbeat_bucket:
+                last_heartbeat_bucket = heartbeat_bucket
+                last_heartbeat_ts = time.monotonic()
                 print(f"[{serial}] device cycles: {cur_lines}/{max_cycles}", file=sys.stderr)
+        if heartbeat_timeout_s and time.monotonic() - last_heartbeat_ts >= heartbeat_timeout_s:
+            timeout_message = (
+                f"[{serial}] heartbeat timeout: no 10-cycle progress for "
+                f"{heartbeat_timeout_s}s (last_cycle={last_lines}/{max_cycles})"
+            )
+            print(timeout_message, file=sys.stderr)
+            try:
+                subprocess.run(
+                    ["adb", "-s", serial, "shell", "touch /data/local/tmp/memstress_stop"],
+                    capture_output=True, timeout=15,
+                )
+            except Exception as error:
+                print(f"[{serial}] failed to stop timed-out device runner: {error}", file=sys.stderr)
+            raise RuntimeError(timeout_message)
 
     # --- pull results and parse ---
     try:
@@ -820,9 +846,10 @@ def run_one_device(serial: str, out_dir: Path, packages: List[str],
     post_wl_cmd = getattr(args, 'post_workload_cmd', None)
     if post_wl_cmd:
         print(f"[{serial}] post-workload: {post_wl_cmd}")
-        subprocess.run(
-            ["adb", "-s", serial, "shell", f"su -c '{post_wl_cmd}'"],
-            capture_output=True, text=True, timeout=30)
+        try:
+            adb_shell(serial, post_wl_cmd, use_su=use_su, timeout_s=30, check=True)
+        except (RuntimeError, subprocess.TimeoutExpired) as error:
+            raise RuntimeError(f"post-workload hook failed: {error}") from error
 
     # --- vmstat final snapshot (after workload) ---
     record_vmstat_end(serial, out_dir, use_su)

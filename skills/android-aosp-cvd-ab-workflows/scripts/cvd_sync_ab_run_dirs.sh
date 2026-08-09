@@ -129,8 +129,8 @@ sync_run_dirs() {
   need_file "$TEMPLATE_RUN_DIR/vendor_boot.img" || return 2
 
   if [ "$STOP_CVD" = 1 ]; then
-    stop_profile A "$HOME_A" "$RUN_A" 16521 3 1
-    stop_profile B "$HOME_B" "$RUN_B" 16522 4 2
+    stop_profile A "$HOME_A" "$RUN_A" 16531 3 1
+    stop_profile B "$HOME_B" "$RUN_B" 16532 4 2
   fi
 
   for d in "$RUN_A" "$RUN_B"; do

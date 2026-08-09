@@ -1,0 +1,6 @@
+[2026-07-26 10:00:07] INFO  Starting trial 7
+[2026-07-26 10:00:17] INFO  Model loaded: deepseek-v4-flash
+[2026-07-26 10:01:07] INFO  Batch processing started
+[2026-07-26 10:02:07] INFO  Inference completed
+[2026-07-26 10:02:37] INFO  Metrics written
+[2026-07-26 10:03:07] INFO  Trial 7 finished successfully

@@ -131,7 +131,6 @@ start_cvd() {
   fi
 
   local args=(
-    --daemon
     --resume="$RESUME"
     --system_image_dir="$RUN_DIR"
     --guest_enforce_security="$GUEST_ENFORCE_SECURITY"

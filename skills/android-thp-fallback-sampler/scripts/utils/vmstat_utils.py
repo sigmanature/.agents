@@ -11,6 +11,10 @@ from .adb_utils import adb_shell
 
 
 VMSTAT_KEYS = [
+    "allocstall_dma",
+    "allocstall_dma32",
+    "allocstall_highmem",
+    "allocstall_device",
     "allocstall_normal",
     "allocstall_movable",
     "pgscan_direct",
@@ -183,6 +187,62 @@ for order in range(0, 11):
         key = f"pgsteal_order{order}_{reclaimer}"
         if key not in VMSTAT_KEYS:
             VMSTAT_KEYS.append(key)
+
+_ORDER2_BUCKETS = [
+    "b0",
+    "b1",
+    "b2_3",
+    "b4_7",
+    "b8_15",
+    "b16_31",
+    "b32_63",
+    "b64_127",
+    "b128_255",
+    "b256_511",
+    "b512_1023",
+    "b1024_2047",
+    "b2048_4095",
+    "b4096_inf",
+]
+
+for bucket in _ORDER2_BUCKETS:
+    for prefix in ("pgoutrun_order2", "pgwake_order2_first"):
+        key = f"{prefix}_{bucket}"
+        if key not in VMSTAT_KEYS:
+            VMSTAT_KEYS.append(key)
+
+for bucket in (
+    "b0_99",
+    "b100_499",
+    "b500_999",
+    "b1000_4999",
+    "b5000_9999",
+    "b10000_49999",
+    "b50000_inf",
+):
+    key = f"pgwake_to_pgoutrun_us_{bucket}"
+    if key not in VMSTAT_KEYS:
+        VMSTAT_KEYS.append(key)
+
+for bucket in (
+    "neg4096_inf",
+    "neg2048_4095",
+    "neg1024_2047",
+    "neg1_1023",
+    "zero",
+    "pos1_1023",
+    "pos1024_2047",
+    "pos2048_4095",
+    "pos4096_inf",
+):
+    key = f"pgwake_to_pgoutrun_delta_{bucket}"
+    if key not in VMSTAT_KEYS:
+        VMSTAT_KEYS.append(key)
+
+for bucket in ("b1", "b2_3", "b4_7", "b8_15", "b16_inf"):
+    key = f"kswapd_order2_iters_{bucket}"
+    if key not in VMSTAT_KEYS:
+        VMSTAT_KEYS.append(key)
 
 
 def read_vmstat(serial: str, *, use_su: bool = True) -> Dict[str, int]:

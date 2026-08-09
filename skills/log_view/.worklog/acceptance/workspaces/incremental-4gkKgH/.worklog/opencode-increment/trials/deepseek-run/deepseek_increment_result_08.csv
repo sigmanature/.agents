@@ -1,0 +1,4 @@
+metric,value
+latency_ms,85
+throughput_reqs,3931
+error_rate,0.051300

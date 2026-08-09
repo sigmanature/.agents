@@ -36,7 +36,7 @@ The public contract should not expose:
 - task intent: `instruction`, `task_type`
 - location: `cwd`
 - execution policy: `model`, `timeout_sec`
-  - `model` may be omitted for recent-default resolution, passed as a built-in alias such as `kimi`, passed as a provider-less validated suffix such as `moonshot/kimi-k2.6`, or passed as an explicit full provider/model id
+  - `model` may be omitted for recent-default resolution, passed as a built-in alias such as `kimi` or `flash`, passed as a provider-less validated suffix such as `moonshot/kimi-k2.6`, or passed as an explicit full provider/model id
 - diagnostics policy: `diagnostics.mode`, tail-capture limits, artifact persistence, and opencode debug flags
 - secure launch parameters: `encrypted_file`, `pass_file`, `pass_env`, `env_keys`
 - tracing: `request_id`, `tags`

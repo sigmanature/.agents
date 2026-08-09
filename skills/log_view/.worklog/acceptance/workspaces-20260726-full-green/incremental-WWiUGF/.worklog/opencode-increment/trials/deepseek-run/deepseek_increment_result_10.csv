@@ -1,0 +1,5 @@
+metric,value
+latency_ms,301
+throughput_req_s,52
+memory_mb,2603
+accuracy_pct,88506e-3

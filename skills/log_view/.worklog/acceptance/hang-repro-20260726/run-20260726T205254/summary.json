@@ -1,0 +1,10 @@
+{
+  "workspace": "/home/nzzhao/.agents/skills/log-registry/.worklog/acceptance/hang-repro-20260726/run-20260726T205254/workspace",
+  "base_url": "http://127.0.0.1:49869",
+  "files": 10000,
+  "duration": 90.0,
+  "watch_interval": 0.05,
+  "exit_code": 0,
+  "main_progress_count": 720,
+  "main_progress_age_s_at_exit": 3.003
+}

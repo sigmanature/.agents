@@ -1,0 +1,5 @@
+metric,value
+inference_latency_ms,599
+token_throughput_tps,1336
+memory_usage_mb,1683
+context_window_tokens,26764

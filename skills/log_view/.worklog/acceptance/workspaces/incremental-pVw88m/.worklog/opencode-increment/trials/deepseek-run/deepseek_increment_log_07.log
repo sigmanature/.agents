@@ -1,0 +1,7 @@
+[2026-07-20T03:09:55] [INFO] Starting deepseek increment trial 07
+[2026-07-20T03:09:55] [INFO] Loading model checkpoint
+[2026-07-20T03:09:55] [DEBUG] Batch size: 29
+[2026-07-20T03:09:55] [INFO] Inference batch 07 started
+[2026-07-20T03:09:55] [INFO] Batch complete: 584 tokens processed
+[2026-07-20T03:09:55] [INFO] Writing results to output
+[2026-07-20T03:09:55] [INFO] Trial 07 finished successfully

@@ -1,0 +1,14 @@
+{
+  "generation_timestamp": "2026-07-26T12:00:00Z",
+  "model": "deepseek-v4-flash",
+  "total_files": 121,
+  "file_counts": {
+    "csv": 30,
+    "tsv": 30,
+    "markdown": 25,
+    "json_manifests": 25,
+    "log": 10,
+    "generation_manifest": 1
+  },
+  "status": "completed"
+}

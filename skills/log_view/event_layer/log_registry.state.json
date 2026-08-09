@@ -1,0 +1,6 @@
+{
+  "updated_at": 1786019355.7040968,
+  "status": "stopped",
+  "stop_reason": "signal_or_exit",
+  "exit_code": 1
+}

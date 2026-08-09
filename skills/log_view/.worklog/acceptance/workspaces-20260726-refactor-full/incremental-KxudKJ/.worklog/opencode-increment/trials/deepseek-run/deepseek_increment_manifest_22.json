@@ -1,0 +1,17 @@
+{
+  "experiment_id": "DS-INCR-22",
+  "model": "deepseek-v4-flash",
+  "run_timestamp": "2026-07-26T10:00:00Z",
+  "parameters": {
+    "temperature": 0.61,
+    "top_p": 0.99,
+    "max_tokens": 4096,
+    "batch_size": 21
+  },
+  "metrics": {
+    "total_tokens": 19932,
+    "avg_latency_ms": 170.06,
+    "throughput_tps": 471.94
+  },
+  "status": "completed"
+}
