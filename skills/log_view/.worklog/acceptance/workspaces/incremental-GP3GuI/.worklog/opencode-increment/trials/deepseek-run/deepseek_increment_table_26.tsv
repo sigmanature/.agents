@@ -1,6 +1,0 @@
-metric	value
-latency_ms	87
-throughput_rps	2869
-error_rate	.7988
-batch_size	59
-memory_mb	1972

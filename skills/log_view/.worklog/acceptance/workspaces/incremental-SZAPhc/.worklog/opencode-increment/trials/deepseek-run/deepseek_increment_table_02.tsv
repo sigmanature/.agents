@@ -1,6 +1,0 @@
-metric	value
-batch_size	45
-precision	bfloat16
-warmup_steps	320
-learning_rate	0.004136
-dropout	1383.95

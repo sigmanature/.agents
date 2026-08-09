@@ -1,7 +1,0 @@
-py-spy> Sampling process 100 times a second. Press Control-C to exit.
-
-/home/nzzhao/.agents/skills/log-registry/.worklog/acceptance/hang-repro-daemon-20260726/fork-baseline-20260726T211202/run/summary.json
-
-py-spy> Stopped sampling because process exited
-py-spy> Wrote speedscope file to '/home/nzzhao/.agents/skills/log-registry/.worklog/acceptance/hang-repro-daemon-20260726/fork-baseline-20260726T211202/run/profile.speedscope.json'. Samples: 13888 Errors: 0
-py-spy> Visit https://www.speedscope.app/ to view

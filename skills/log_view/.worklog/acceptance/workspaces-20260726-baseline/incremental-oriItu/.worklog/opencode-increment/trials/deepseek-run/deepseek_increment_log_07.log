@@ -1,6 +1,0 @@
-[2026-07-26T11:21:07] INFO  DeepSeekIncrement: Loading model checkpoint for trial batch 7
-[2026-07-26T12:23:09] DEBUG DeepSeekIncrement: Incremental weights applied, delta = 84KB
-[2026-07-26T13:26:12] INFO  DeepSeekIncrement: Forward pass started, batch 14 sequences
-[2026-07-26T14:29:15] WARN  DeepSeekIncrement: KV cache utilization at 77% for trial 7
-[2026-07-26T15:31:17] INFO  DeepSeekIncrement: Forward pass completed, 134 tokens generated
-[2026-07-26T16:33:19] INFO  DeepSeekIncrement: Trial 7 finished, result written to manifest

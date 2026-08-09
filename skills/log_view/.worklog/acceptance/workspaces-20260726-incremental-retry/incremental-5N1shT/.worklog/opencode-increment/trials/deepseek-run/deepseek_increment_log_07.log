@@ -1,9 +1,0 @@
-[2026-07-26 00:00:00] [INFO] DeepSeek incremental trial 07 starting
-[2026-07-26 00:00:01] [INFO] Loading experiment config for trial 07
-[2026-07-26 00:00:02] [DEBUG] Connecting to inference endpoint
-[2026-07-26 00:00:03] [INFO] Sending batch 79 requests
-[2026-07-26 00:00:05] [WARN] Retry attempt 1 for request batch (timeout 30s)
-[2026-07-26 00:00:07] [INFO] Batch completed: 5430 req/s
-[2026-07-26 00:00:08] [INFO] Aggregate p50: 89 ms, p99: 291 ms
-[2026-07-26 00:00:09] [INFO] Memory usage: 3833 MB
-[2026-07-26 00:00:10] [INFO] Trial 07 completed successfully

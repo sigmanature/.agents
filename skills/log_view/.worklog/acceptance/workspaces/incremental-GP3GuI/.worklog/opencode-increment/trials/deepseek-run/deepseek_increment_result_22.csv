@@ -1,6 +1,0 @@
-metric,value
-latency_ms,135
-throughput_rps,9099
-error_rate,.7603
-batch_size,210
-memory_mb,3663

@@ -1,5 +1,0 @@
-metric,value
-inference_latency_ms,328
-token_throughput_tps,1741
-memory_usage_mb,1098
-context_window_tokens,16123

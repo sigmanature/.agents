@@ -1,5 +1,0 @@
-metric,value
-latency_ms,61
-throughput_reqps,5256
-error_rate,0.0045
-memory_mb,2280

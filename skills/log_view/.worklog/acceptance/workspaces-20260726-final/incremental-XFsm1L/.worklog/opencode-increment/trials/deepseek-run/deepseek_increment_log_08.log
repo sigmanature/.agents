@@ -1,5 +1,0 @@
-2026-07-26 05:56:18 [INFO] DeepSeek increment 08 started
-2026-07-26 06:09:51 [DEBUG] Loading checkpoint for trial 08
-2026-07-26 03:37:04 [INFO] Training step 319/457, loss=0.0531
-2026-07-26 23:14:52 [INFO] Validation accuracy=0.7281
-2026-07-26 18:15:42 [INFO] Run completed successfully

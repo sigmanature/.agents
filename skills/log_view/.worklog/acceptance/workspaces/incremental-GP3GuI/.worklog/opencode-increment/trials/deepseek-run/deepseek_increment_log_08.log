@@ -1,6 +1,0 @@
-[2026-07-20 08:43:07] [INFO] Experiment deepseek_increment_08 starting
-[2026-07-20 09:25:09] [INFO] Loaded model checkpoint
-[2026-07-20 10:36:05] [INFO] Warming up GPU 3
-[2026-07-20 11:39:29] [INFO] Running inference batch 08
-[2026-07-20 12:58:24] [INFO] Throughput: 3423 req/s
-[2026-07-20 13:17:32] [INFO] Experiment 08 completed successfully
