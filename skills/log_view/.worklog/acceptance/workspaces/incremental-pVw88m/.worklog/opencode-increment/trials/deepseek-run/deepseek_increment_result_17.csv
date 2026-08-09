@@ -1,6 +1,0 @@
-metric,value
-latency_ms,112
-throughput_rps,2256
-error_rate,.639
-samples,9329
-confidence,.028

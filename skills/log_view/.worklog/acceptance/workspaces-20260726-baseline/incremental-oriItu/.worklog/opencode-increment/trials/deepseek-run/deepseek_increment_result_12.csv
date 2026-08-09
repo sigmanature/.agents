@@ -1,6 +1,0 @@
-metric,value
-throughput_ops,1242
-latency_ms,46.12
-memory_mb,608
-cpu_pct,46.36
-io_ops,1600

@@ -1,5 +1,0 @@
-2026-07-20T08:00:00 [INFO] DeepSeek increment trial 6 starting
-2026-07-20T08:00:05 [INFO] Model loaded: deepseek-v4-flash
-2026-07-20T08:01:43 [INFO] Batch 8: processed 2036 tokens
-2026-07-20T08:02:23 [INFO] Batch 5: processed 3843 tokens
-2026-07-20T08:05:24 [INFO] Trial complete: 4199 requests, 18 errors

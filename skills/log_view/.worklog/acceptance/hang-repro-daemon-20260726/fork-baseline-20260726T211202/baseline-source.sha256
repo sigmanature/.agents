@@ -1,6 +1,0 @@
-8c94d848e89215a8b2f049e4d35c5cbc6852569ca8731ef64f149e2af2d0940b  /home/nzzhao/.agents/skills/log-registry/.worklog/acceptance/hang-repro-daemon-20260726/fork-baseline-20260726T211202/baseline-source/registry_classify.py
-8a94dddd5552cb39f9494e53a59b0128dc4d926017a802d0a067b2d8d0d8d428  /home/nzzhao/.agents/skills/log-registry/.worklog/acceptance/hang-repro-daemon-20260726/fork-baseline-20260726T211202/baseline-source/registry_cli.py
-869159125593bdfc5f5a7a6e169e8f29e7014404bdb2e15537cc49bbe82399db  /home/nzzhao/.agents/skills/log-registry/.worklog/acceptance/hang-repro-daemon-20260726/fork-baseline-20260726T211202/baseline-source/registry_dashboard.py
-a5192aaed94e9a2b025469a8d0bd0f9ca5d357f6a9c3833875f4441cf7de4e8f  /home/nzzhao/.agents/skills/log-registry/.worklog/acceptance/hang-repro-daemon-20260726/fork-baseline-20260726T211202/baseline-source/registry_scanner.py
-649c98e9d3fd7f2119dc983d9fef9082de132b3e6ddc38be100ee658246b4aaa  /home/nzzhao/.agents/skills/log-registry/.worklog/acceptance/hang-repro-daemon-20260726/fork-baseline-20260726T211202/baseline-source/registry_server.py
-7e0ec718e309082acbf45b896f27bb2499979af3fbbc241b5281e2a6f51f0b2f  /home/nzzhao/.agents/skills/log-registry/.worklog/acceptance/hang-repro-daemon-20260726/fork-baseline-20260726T211202/baseline-source/registry_store.py
