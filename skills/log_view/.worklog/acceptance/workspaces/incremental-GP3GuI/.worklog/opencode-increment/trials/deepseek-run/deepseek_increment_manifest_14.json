@@ -1,0 +1,17 @@
+{
+  "experiment_id": "DS-INC-14",
+  "model": "deepseek-v4-flash",
+  "timestamp": "2026-07-20T14:08:53Z",
+  "parameters": {
+    "temperature": .20,
+    "top_p": .66,
+    "max_tokens": 1628,
+    "batch_size": 23
+  },
+  "environment": {
+    "gpu": "A100-80GB",
+    "cuda_version": "12.4",
+    "framework": "vllm"
+  },
+  "status": "completed"
+}

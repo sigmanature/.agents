@@ -1,0 +1,12 @@
+{
+  "trial_id": "20",
+  "model": "deepseek-v4-flash",
+  "run_id": "29fab29b-c6a8-4221-894e-f230c0583662",
+  "timestamp": "2026-07-20T03:09:53Z",
+  "parameters": {
+    "batch_size": 4,
+    "temperature": .12,
+    "max_tokens": 1279
+  },
+  "status": "completed"
+}

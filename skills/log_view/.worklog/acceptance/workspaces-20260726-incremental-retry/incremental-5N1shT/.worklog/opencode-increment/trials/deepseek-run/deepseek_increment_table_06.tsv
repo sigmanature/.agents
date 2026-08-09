@@ -1,0 +1,5 @@
+metric	value
+p50_latency_ms	51
+p99_latency_ms	529
+qps	3050
+cpu_pct	56.6

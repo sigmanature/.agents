@@ -40,42 +40,38 @@ set +a
 
 ## QEMU start policy
 
-When starting the VM, use one command that includes built-in verification:
+Run QEMU through the foreground supervisor in a long-lived PTY:
 
 ```bash
-source .vars.sh && bash .agents/tools/vm_start_bg.sh
+source .vars.sh && exec bash .agents/tools/vm_start_fg.sh --log-dir .worklog/vm
 ```
 
-This script starts QEMU in background and blocks until readiness is confirmed:
-- waits for `qemu-system-aarch64` process (90s timeout)
-- waits for `/tmp/qga.sock` and `/tmp/qemu-qmp.sock`
-- runs QGA handshake (`echo qga_ok && uname -a`)
-- prints `status=ready` and the real QEMU PID, or `status=failed` with reason
+`vm_start_fg.sh` directly starts `$SCRIPT/qemu_start_ori.sh` inside its own
+foreground PTY. It records the launcher and QEMU PIDs, waits for the real QEMU
+process plus `/tmp/qga.sock` and `/tmp/qemu-qmp.sock`, and then runs the QGA
+handshake (`echo qga_ok && uname -a`). It writes the console, event, PID, and
+live-state records under the selected log directory.
 
-Do not run separate post-start verification commands. The script IS the verification.
-If the script exits non-zero, read the `status=...` and `reason=...` output and act accordingly.
+On success it prints `status=ready` with the exact PID and log paths, then
+continues to hold the foreground PTY until QEMU exits. Do not detach it with
+`nohup` or a background launcher. Treat the guest as ready only after the
+`status=ready` line.
 
-If the workspace-local `vm_start_bg.sh` does not actually print the readiness
-contract above, or if it exits 0 but no real `qemu-system-aarch64` process
-remains, treat the wrapper result as a false-positive startup. In that case,
-fall back to a foreground PTY launch with `myscripts/qemu_start_ori.sh` and keep
-guest work on QGA/SSH after the handshake. This is a branch, not a success path:
-record the false-positive evidence and do not claim the VM is ready until the
-real process, sockets, and QGA handshake pass.
-
-If the launcher log shows a host-forwarding error such as `Could not set up host forwarding rule`, treat that as a strong signal that another QEMU instance may already be holding the forwarded port. In that situation, inspect the existing QEMU process list first and prefer reusing the already-running VM instead of claiming the new launch succeeded.
+If it prints `status=failed`, read the named event and console logs before
+starting another VM. A live QEMU process makes a new invocation fail rather
+than stacking another instance on the same sockets and ports.
 
 Note: the guest can be controlled either via **SSH** (when available) or via **QEMU Guest Agent (QGA)** using `.agents/tools/qga_exec.py` (when SSH is unavailable/blocked or the user requests QGA).
 
 ### QGA startup failure signals (read script output)
 
-The script prints `status=failed` with a `reason=` field. Act on the reason directly:
+The foreground supervisor prints `status=failed` with a `reason=` field. Act on the reason directly:
 
-- `reason=no_qemu_process` → qemu never appeared. Check `launch_log=` path.
-- `reason=no_qga_socket` → qemu started but sockets never appeared. QEMU may have crashed; check `console_log=` for panic.
-- `reason=qga_handshake_failed` → sockets exist but QGA is unresponsive. Guest kernel may be hung; check `console_log=`.
+- `reason=live_qemu` → an existing QEMU instance owns the runtime; inspect and reuse or stop that exact instance.
+- `reason=launcher_exit` → `qemu_start_ori.sh` exited before readiness; inspect `console_log=` and `event_log=`.
+- `reason=readiness_timeout` → QEMU, sockets, or QGA handshake did not become ready within the configured timeout; inspect the named logs.
 
-Do not re-attempt startup without first reading the `launch_log` and `console_log`.
+Do not re-attempt startup without first reading the named event and console logs.
 
 When the user explicitly forbids SSH, keep guest command execution on QGA only after startup. It is acceptable to keep QEMU itself attached to a PTY for host-side liveness while all guest-side setup and test commands go through `.agents/tools/qga_exec.py`.
 
@@ -206,8 +202,8 @@ Recommended order:
 
 When these scripts are available under this skill's `scripts/` directory, prefer them over ad-hoc command reconstruction. In this workspace, the absolute path is under `/home/nzzhao/.agents/skills/f2fs-qemu-agent-pipeline/scripts/`.
 
-- `scripts/vm_start_bg.sh`:
-  reference: [`references/script-vm_start_bg.md`](references/script-vm_start_bg.md)
+- `.agents/tools/vm_start_fg.sh`:
+  reference: [`references/script-vm_start_fg.md`](references/script-vm_start_fg.md)
 - `scripts/qga_exec.py`:
   reference: [`references/script-qga_exec.md`](references/script-qga_exec.md)
 - `scripts/qga_pull_file.py`:

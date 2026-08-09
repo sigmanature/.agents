@@ -1,0 +1,23 @@
+{
+  "trial_id": "11",
+  "model": "deepseek-v4-flash",
+  "run_id": "incr-retry-20240620031322",
+  "status": "passed",
+  "metrics": {
+    "latency_p50_ms": 107,
+    "latency_p99_ms": 449,
+    "throughput_reqps": 2807,
+    "error_rate": 0.0348,
+    "memory_mb": 890
+  },
+  "config": {
+    "retry_count": 3,
+    "timeout_seconds": 30,
+    "batch_size": 70
+  },
+  "tags": [
+    "acceptance",
+    "incremental",
+    "retry"
+  ]
+}

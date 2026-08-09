@@ -1,0 +1,16 @@
+{
+  "workspace": "/home/nzzhao/.agents/skills/log-registry/.worklog/acceptance/hang-repro-daemon-20260726/run-20260726T205620/workspace",
+  "base_url": "http://127.0.0.1:40533",
+  "files": 10000,
+  "duration": 120.0,
+  "watch_interval": 0.05,
+  "daemon_pid": 2690767,
+  "health_ok": 971,
+  "health_errors": 0,
+  "max_health_latency_s": 0.2021,
+  "stop_result": {
+    "stopped": true,
+    "pid": 2690767,
+    "killed": false
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "before_revision": 18109,
+  "before_total": 9275,
+  "after_revision": 18110,
+  "after_total": 9276,
+  "probe_id": "8331d1a44e30",
+  "probe_path": ".worklog/log_registry_activation_probe_20260720/watcher_probe.json",
+  "screenshot": "/home/nzzhao/learn_os/.worklog/log_registry_activation_artifacts_20260720/lan-ip-refresh-probe.png",
+  "url": "http://10.189.138.248:8765"
+}

@@ -1,0 +1,15 @@
+{
+  "trial_id": "08",
+  "model": "deepseek-v3",
+  "run_timestamp": "2026-07-20T10:00:00Z",
+  "parameters": {
+    "batch_size": 32,
+    "learning_rate": 0.001,
+    "epochs": 10
+  },
+  "metrics": {
+    "accuracy": .7346,
+    "loss": .3641
+  },
+  "status": "completed"
+}

@@ -1,0 +1,12 @@
+{
+  "experiment_id": "deepseek_increment_11",
+  "model": "DeepSeek-V4-Flash",
+  "trial": 11,
+  "timestamp": "2026-07-26T07:29:00Z",
+  "parameters": {
+    "batch_size": 260,
+    "learning_rate": 0.198260,
+    "epochs": 59
+  },
+  "status": "completed"
+}

@@ -1,0 +1,198 @@
+Timeout (0:00:10)!
+Thread 0x000078d697fff6c0 (most recent call first):
+  File "<frozen posixpath>", line 438 in realpath
+  File "/home/nzzhao/miniconda3/lib/python3.13/pathlib/_local.py", line 670 in resolve
+  File "/home/nzzhao/.agents/skills/log-registry/registry_scanner.py", line 149 in _stable_candidates
+  File "/home/nzzhao/.agents/skills/log-registry/registry_scanner.py", line 187 in scan_once
+  File "/home/nzzhao/.agents/skills/log-registry/registry_scanner.py", line 195 in run
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 995 in run
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 1044 in _bootstrap_inner
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 1015 in _bootstrap
+
+Thread 0x000078d69c9ef6c0 (most recent call first):
+  File "/home/nzzhao/.agents/skills/log-registry/tests/e2e/reproduce_hang.py", line 72 in run_health_pressure
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 995 in run
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 1044 in _bootstrap_inner
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 1015 in _bootstrap
+
+Thread 0x000078d69ed50740 (most recent call first):
+  File "/home/nzzhao/miniconda3/lib/python3.13/selectors.py", line 398 in select
+  File "/home/nzzhao/miniconda3/lib/python3.13/socketserver.py", line 297 in handle_request
+  File "/home/nzzhao/.agents/skills/log-registry/registry_server.py", line 253 in serve_foreground
+  File "/home/nzzhao/.agents/skills/log-registry/tests/e2e/reproduce_hang.py", line 123 in main
+  File "/home/nzzhao/.agents/skills/log-registry/tests/e2e/reproduce_hang.py", line 159 in <module>
+Timeout (0:00:10)!
+Thread 0x000078d6977fe6c0 (most recent call first):
+  File "/home/nzzhao/.agents/skills/log-registry/registry_store.py", line 336 in api_meta
+  File "/home/nzzhao/.agents/skills/log-registry/registry_server.py", line 89 in do_GET
+  File "/home/nzzhao/miniconda3/lib/python3.13/http/server.py", line 435 in handle_one_request
+  File "/home/nzzhao/miniconda3/lib/python3.13/http/server.py", line 447 in handle
+  File "/home/nzzhao/miniconda3/lib/python3.13/socketserver.py", line 766 in __init__
+  <invalid frame>
+
+Thread 0x000078d697fff6c0 (most recent call first):
+  File "<frozen posixpath>", line 391 in realpath
+  File "/home/nzzhao/miniconda3/lib/python3.13/pathlib/_local.py", line 670 in resolve
+  File "/home/nzzhao/.agents/skills/log-registry/registry_classify.py", line 166 in classify
+  File "/home/nzzhao/.agents/skills/log-registry/registry_scanner.py", line 156 in _stable_candidates
+  File "/home/nzzhao/.agents/skills/log-registry/registry_scanner.py", line 187 in scan_once
+  File "/home/nzzhao/.agents/skills/log-registry/registry_scanner.py", line 195 in run
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 995 in run
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 1044 in _bootstrap_inner
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 1015 in _bootstrap
+
+Thread 0x000078d69c9ef6c0 (most recent call first):
+  File "/home/nzzhao/miniconda3/lib/python3.13/socket.py", line 719 in readinto
+  File "/home/nzzhao/miniconda3/lib/python3.13/http/client.py", line 297 in _read_status
+  File "/home/nzzhao/miniconda3/lib/python3.13/http/client.py", line 336 in begin
+  File "/home/nzzhao/miniconda3/lib/python3.13/http/client.py", line 1450 in getresponse
+  File "/home/nzzhao/miniconda3/lib/python3.13/urllib/request.py", line 1323 in do_open
+  File "/home/nzzhao/miniconda3/lib/python3.13/urllib/request.py", line 1348 in http_open
+  File "/home/nzzhao/miniconda3/lib/python3.13/urllib/request.py", line 466 in _call_chain
+  File "/home/nzzhao/miniconda3/lib/python3.13/urllib/request.py", line 506 in _open
+  File "/home/nzzhao/miniconda3/lib/python3.13/urllib/request.py", line 489 in open
+  File "/home/nzzhao/miniconda3/lib/python3.13/urllib/request.py", line 189 in urlopen
+  File "/home/nzzhao/.agents/skills/log-registry/tests/e2e/reproduce_hang.py", line 67 in run_health_pressure
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 995 in run
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 1044 in _bootstrap_inner
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 1015 in _bootstrap
+
+Thread 0x000078d69ed50740 (most recent call first):
+  File "/home/nzzhao/miniconda3/lib/python3.13/selectors.py", line 398 in select
+  File "/home/nzzhao/miniconda3/lib/python3.13/socketserver.py", line 297 in handle_request
+  File "/home/nzzhao/.agents/skills/log-registry/registry_server.py", line 253 in serve_foreground
+  File "/home/nzzhao/.agents/skills/log-registry/tests/e2e/reproduce_hang.py", line 123 in main
+  File "/home/nzzhao/.agents/skills/log-registry/tests/e2e/reproduce_hang.py", line 159 in <module>
+Timeout (0:00:10)!
+Thread 0x000078d697fff6c0 (most recent call first):
+  File "/home/nzzhao/miniconda3/lib/python3.13/pathlib/_local.py", line ??? in _parse_path
+  <invalid frame>
+
+Thread 0x000078d69c9ef6c0 (most recent call first):
+  File "/home/nzzhao/.agents/skills/log-registry/tests/e2e/reproduce_hang.py", line 72 in run_health_pressure
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 995 in run
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 1044 in _bootstrap_inner
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 1015 in _bootstrap
+
+Thread 0x000078d69ed50740 (most recent call first):
+  File "/home/nzzhao/miniconda3/lib/python3.13/selectors.py", line 398 in select
+  File "/home/nzzhao/miniconda3/lib/python3.13/socketserver.py", line 297 in handle_request
+  File "/home/nzzhao/.agents/skills/log-registry/registry_server.py", line 253 in serve_foreground
+  File "/home/nzzhao/.agents/skills/log-registry/tests/e2e/reproduce_hang.py", line 123 in main
+  File "/home/nzzhao/.agents/skills/log-registry/tests/e2e/reproduce_hang.py", line 159 in <module>
+Timeout (0:00:10)!
+Thread 0x000078d697fff6c0 (most recent call first):
+  File "<frozen posixpath>", line 451 in realpath
+  File "/home/nzzhao/miniconda3/lib/python3.13/pathlib/_local.py", line 231 in __str__
+  <invalid frame>
+
+Thread 0x000078d69c9ef6c0 (most recent call first):
+  File "/home/nzzhao/.agents/skills/log-registry/tests/e2e/reproduce_hang.py", line 72 in run_health_pressure
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 995 in run
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 1044 in _bootstrap_inner
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 1015 in _bootstrap
+
+Thread 0x000078d69ed50740 (most recent call first):
+  File "/home/nzzhao/miniconda3/lib/python3.13/selectors.py", line 398 in select
+  File "/home/nzzhao/miniconda3/lib/python3.13/socketserver.py", line 297 in handle_request
+  File "/home/nzzhao/.agents/skills/log-registry/registry_server.py", line 253 in serve_foreground
+  File "/home/nzzhao/.agents/skills/log-registry/tests/e2e/reproduce_hang.py", line 123 in main
+  File "/home/nzzhao/.agents/skills/log-registry/tests/e2e/reproduce_hang.py", line 159 in <module>
+Timeout (0:00:10)!
+Thread 0x000078d697fff6c0 (most recent call first):
+  File "<frozen posixpath>", line 451 in realpath
+  File "/home/nzzhao/miniconda3/lib/python3.13/pathlib/_local.py", line 670 in resolve
+  File "/home/nzzhao/.agents/skills/log-registry/registry_scanner.py", line 156 in _stable_candidates
+  File "/home/nzzhao/.agents/skills/log-registry/registry_scanner.py", line 187 in scan_once
+  File "/home/nzzhao/.agents/skills/log-registry/registry_scanner.py", line 195 in run
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 995 in run
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 1044 in _bootstrap_inner
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 1015 in _bootstrap
+
+Thread 0x000078d69c9ef6c0 (most recent call first):
+  File "/home/nzzhao/.agents/skills/log-registry/tests/e2e/reproduce_hang.py", line 72 in run_health_pressure
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 995 in run
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 1044 in _bootstrap_inner
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 1015 in _bootstrap
+
+Thread 0x000078d69ed50740 (most recent call first):
+  File "/home/nzzhao/miniconda3/lib/python3.13/selectors.py", line 398 in select
+  File "/home/nzzhao/miniconda3/lib/python3.13/socketserver.py", line 297 in handle_request
+  File "/home/nzzhao/.agents/skills/log-registry/registry_server.py", line 253 in serve_foreground
+  File "/home/nzzhao/.agents/skills/log-registry/tests/e2e/reproduce_hang.py", line 123 in main
+  File "/home/nzzhao/.agents/skills/log-registry/tests/e2e/reproduce_hang.py", line 159 in <module>
+Timeout (0:00:10)!
+Thread 0x000078d697fff6c0 (most recent call first):
+  File "/home/nzzhao/miniconda3/lib/python3.13/pathlib/_local.py", line ??? in _str_normcase
+  <invalid frame>
+
+Thread 0x000078d69c9ef6c0 (most recent call first):
+  File "/home/nzzhao/.agents/skills/log-registry/tests/e2e/reproduce_hang.py", line 72 in run_health_pressure
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 995 in run
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 1044 in _bootstrap_inner
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 1015 in _bootstrap
+
+Thread 0x000078d69ed50740 (most recent call first):
+  File "/home/nzzhao/miniconda3/lib/python3.13/selectors.py", line 398 in select
+  File "/home/nzzhao/miniconda3/lib/python3.13/socketserver.py", line 297 in handle_request
+  File "/home/nzzhao/.agents/skills/log-registry/registry_server.py", line 253 in serve_foreground
+  File "/home/nzzhao/.agents/skills/log-registry/tests/e2e/reproduce_hang.py", line 123 in main
+  File "/home/nzzhao/.agents/skills/log-registry/tests/e2e/reproduce_hang.py", line 159 in <module>
+Timeout (0:00:10)!
+Thread 0x000078d697fff6c0 (most recent call first):
+  File "/home/nzzhao/miniconda3/lib/python3.13/pathlib/_local.py", line ??? in __init__
+  <invalid frame>
+
+Thread 0x000078d69c9ef6c0 (most recent call first):
+  File "/home/nzzhao/.agents/skills/log-registry/tests/e2e/reproduce_hang.py", line 72 in run_health_pressure
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 995 in run
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 1044 in _bootstrap_inner
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 1015 in _bootstrap
+
+Thread 0x000078d69ed50740 (most recent call first):
+  File "/home/nzzhao/miniconda3/lib/python3.13/selectors.py", line 398 in select
+  File "/home/nzzhao/miniconda3/lib/python3.13/socketserver.py", line 297 in handle_request
+  File "/home/nzzhao/.agents/skills/log-registry/registry_server.py", line 253 in serve_foreground
+  File "/home/nzzhao/.agents/skills/log-registry/tests/e2e/reproduce_hang.py", line 123 in main
+  File "/home/nzzhao/.agents/skills/log-registry/tests/e2e/reproduce_hang.py", line 159 in <module>
+Timeout (0:00:10)!
+Thread 0x000078d697fff6c0 (most recent call first):
+  File "<frozen posixpath>", line 451 in realpath
+  File "/home/nzzhao/.agents/skills/log-registry/registry_classify.py", line 166 in classify
+  File "/home/nzzhao/.agents/skills/log-registry/registry_scanner.py", line 156 in _stable_candidates
+  File "/home/nzzhao/.agents/skills/log-registry/registry_scanner.py", line 187 in scan_once
+  File "/home/nzzhao/.agents/skills/log-registry/registry_scanner.py", line 195 in run
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 995 in run
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 1044 in _bootstrap_inner
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 1015 in _bootstrap
+
+Thread 0x000078d69c9ef6c0 (most recent call first):
+  File "/home/nzzhao/.agents/skills/log-registry/tests/e2e/reproduce_hang.py", line 72 in run_health_pressure
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 995 in run
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 1044 in _bootstrap_inner
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 1015 in _bootstrap
+
+Thread 0x000078d69ed50740 (most recent call first):
+  File "/home/nzzhao/miniconda3/lib/python3.13/selectors.py", line 398 in select
+  File "/home/nzzhao/miniconda3/lib/python3.13/socketserver.py", line 297 in handle_request
+  File "/home/nzzhao/.agents/skills/log-registry/registry_server.py", line 253 in serve_foreground
+  File "/home/nzzhao/.agents/skills/log-registry/tests/e2e/reproduce_hang.py", line 123 in main
+  File "/home/nzzhao/.agents/skills/log-registry/tests/e2e/reproduce_hang.py", line 159 in <module>
+Timeout (0:00:10)!
+Thread 0x000078d697fff6c0 (most recent call first):
+  File "<frozen posixpath>", line 451 in realpath
+  File "/home/nzzhao/miniconda3/lib/python3.13/pathlib/_local.py", line ??? in resolve
+  <invalid frame>
+
+Thread 0x000078d69c9ef6c0 (most recent call first):
+  File "/home/nzzhao/.agents/skills/log-registry/tests/e2e/reproduce_hang.py", line 72 in run_health_pressure
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 995 in run
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 1044 in _bootstrap_inner
+  File "/home/nzzhao/miniconda3/lib/python3.13/threading.py", line 1015 in _bootstrap
+
+Thread 0x000078d69ed50740 (most recent call first):
+  File "/home/nzzhao/miniconda3/lib/python3.13/selectors.py", line 398 in select
+  File "/home/nzzhao/miniconda3/lib/python3.13/socketserver.py", line 297 in handle_request
+  File "/home/nzzhao/.agents/skills/log-registry/registry_server.py", line 253 in serve_foreground
+  File "/home/nzzhao/.agents/skills/log-registry/tests/e2e/reproduce_hang.py", line 123 in main
+  File "/home/nzzhao/.agents/skills/log-registry/tests/e2e/reproduce_hang.py", line 159 in <module>

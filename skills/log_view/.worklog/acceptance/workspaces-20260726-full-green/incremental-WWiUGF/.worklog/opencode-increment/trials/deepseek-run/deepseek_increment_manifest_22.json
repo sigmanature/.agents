@@ -1,0 +1,8 @@
+{
+  "trial_id": "22",
+  "model": "deepseek-v4-flash",
+  "batch_size": 52,
+  "precision": "fp16",
+  "status": "completed",
+  "timestamp": "2026-07-26T17:10:38Z"
+}

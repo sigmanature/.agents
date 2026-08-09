@@ -263,6 +263,24 @@ def main() -> int:
             assert alias_structured["resolved_model"] == "Internal-Moon/moonshot/kimi-k2.6"
             assert alias_structured["resolution_source"] == "alias_builtin"
 
+            flash_resp = client.request(
+                "tools/call",
+                {
+                    "name": "opencode_run_task",
+                    "arguments": {
+                        "instruction": "flash alias",
+                        "model": "flash",
+                        "encrypted_file": str(encrypted_file),
+                        "pass_file": str(pass_file),
+                    },
+                },
+            )
+            flash_structured = flash_resp["result"]["structuredContent"]
+            assert flash_structured["ok"] is True
+            assert "ok model=Internal-Aili/tongyi/deepseek-v4-flash message=flash alias" in flash_structured["stdout"]
+            assert flash_structured["resolved_model"] == "Internal-Aili/tongyi/deepseek-v4-flash"
+            assert flash_structured["resolution_source"] == "alias_builtin"
+
             short_resp = client.request(
                 "tools/call",
                 {

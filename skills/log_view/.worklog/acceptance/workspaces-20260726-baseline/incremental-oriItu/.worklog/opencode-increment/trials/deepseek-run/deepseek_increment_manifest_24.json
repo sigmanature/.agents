@@ -1,0 +1,17 @@
+{
+  "manifest_version": "1.0",
+  "trial_id": "deepseek-inc-24",
+  "model": "deepseek-v4-flash",
+  "timestamp": "2026-07-26T00:48:00Z",
+  "parameters": {
+    "batch_size": 1,
+    "max_tokens": 640,
+    "temperature": 0.96
+  },
+  "metrics": {
+    "throughput_ops": 460,
+    "latency_p50_ms": 56.24,
+    "memory_mb": 2816
+  },
+  "status": "success"
+}

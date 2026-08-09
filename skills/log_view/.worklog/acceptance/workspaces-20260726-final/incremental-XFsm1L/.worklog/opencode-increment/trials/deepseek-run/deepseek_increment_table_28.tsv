@@ -1,0 +1,5 @@
+metric	value
+accuracy	0.783700
+precision	0.914700
+recall	0.693700
+f1_score	0.704300

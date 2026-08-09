@@ -1,0 +1,11 @@
+{
+  "status": "finished",
+  "exit_code": 0,
+  "runner_pid": 2705620,
+  "runner_pgid": 2705620,
+  "experiment": "/home/nzzhao/.agents/skills/log-registry/.worklog/acceptance/hang-repro-daemon-20260726/fork-baseline-20260726T211202",
+  "run": "/home/nzzhao/.agents/skills/log-registry/.worklog/acceptance/hang-repro-daemon-20260726/fork-baseline-20260726T211202/run",
+  "started_at": "2026-07-26T21:12:02+08:00",
+  "finished_at": "2026-07-26T21:14:05+08:00",
+  "metadata_repaired_at": "2026-07-26T21:30:00+08:00"
+}

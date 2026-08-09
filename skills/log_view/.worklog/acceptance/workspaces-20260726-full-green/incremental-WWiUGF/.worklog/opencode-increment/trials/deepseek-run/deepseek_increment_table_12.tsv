@@ -1,0 +1,4 @@
+metric	value
+tokens_generated	5340
+prompt_tokens	802
+batch_size	52

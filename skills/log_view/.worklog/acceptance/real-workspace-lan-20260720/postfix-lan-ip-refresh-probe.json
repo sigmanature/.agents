@@ -1,0 +1,11 @@
+{
+  "url": "http://10.189.138.248:8765",
+  "before_revision": 18117,
+  "before_total": 9275,
+  "after_revision": 18118,
+  "after_total": 9276,
+  "probe_id": "9117d73887fe",
+  "probe_path": ".worklog/log_registry_postfix_probe_20260720/watcher_probe_postfix.json",
+  "screenshot": "/home/nzzhao/.agents/skills/log-registry/.worklog/acceptance/real-workspace-lan-20260720/postfix-lan-ip-refresh-probe.png",
+  "browser_refresh_search_visible": true
+}

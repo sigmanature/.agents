@@ -1,0 +1,387 @@
+2026-08-03T09:59:01.188269Z ERROR codex_core::session::session: failed to load skill /home/nzzhao/.agents/skills/archive_code/SKILL.md: missing YAML frontmatter delimited by ---
+2026-08-03T09:59:01.188374Z ERROR codex_core::session::session: failed to load skill /home/nzzhao/.agents/skills/codex-radar/SKILL.md: missing YAML frontmatter delimited by ---
+2026-08-03T09:59:01.188393Z ERROR codex_core::session::session: failed to load skill /home/nzzhao/.agents/skills/kernel-trace-analysis-pipeline/SKILL.md: missing YAML frontmatter delimited by ---
+2026-08-03T09:59:01.188409Z ERROR codex_core::session::session: failed to load skill /home/nzzhao/.agents/skills/log-fast-search/SKILL.md: missing YAML frontmatter delimited by ---
+2026-08-03T09:59:01.188421Z ERROR codex_core::session::session: failed to load skill /home/nzzhao/.agents/skills/mmap-16k-unaligned-scan/SKILL.md: missing YAML frontmatter delimited by ---
+2026-08-03T09:59:01.188434Z ERROR codex_core::session::session: failed to load skill /home/nzzhao/.agents/skills/oat-prune-watch/SKILL.md: missing YAML frontmatter delimited by ---
+2026-08-03T09:59:01.188446Z ERROR codex_core::session::session: failed to load skill /home/nzzhao/.agents/skills/archive_code/SKILL.md: missing YAML frontmatter delimited by ---
+2026-08-03T09:59:01.188459Z ERROR codex_core::session::session: failed to load skill /home/nzzhao/.agents/skills/codex-radar/SKILL.md: missing YAML frontmatter delimited by ---
+2026-08-03T09:59:01.188472Z ERROR codex_core::session::session: failed to load skill /home/nzzhao/.agents/skills/kernel-trace-analysis-pipeline/SKILL.md: missing YAML frontmatter delimited by ---
+2026-08-03T09:59:01.188484Z ERROR codex_core::session::session: failed to load skill /home/nzzhao/.agents/skills/log-fast-search/SKILL.md: missing YAML frontmatter delimited by ---
+2026-08-03T09:59:01.188498Z ERROR codex_core::session::session: failed to load skill /home/nzzhao/.agents/skills/mmap-16k-unaligned-scan/SKILL.md: missing YAML frontmatter delimited by ---
+2026-08-03T09:59:01.188510Z ERROR codex_core::session::session: failed to load skill /home/nzzhao/.agents/skills/oat-prune-watch/SKILL.md: missing YAML frontmatter delimited by ---
+OpenAI Codex v0.145.0
+--------
+workdir: /home/nzzhao/.agents/skills/handoff-doc-style/.worklog/test-artifacts/codex-live-hook/run-0b1PUL
+model: gpt-5.6-terra
+provider: eqing
+approval: never
+sandbox: read-only
+reasoning effort: max
+reasoning summaries: detailed
+session id: 019fc70f-fa49-7530-84a6-4954f245ed98
+--------
+user
+请输出一份性能对比报告。已确认事实如下：
+- 用户需要可导入飞书的 Word 报告。
+- 同一批 10,000 次请求中，基线方案请求成功率为 20.0%，候选方案为 35.0%。
+- A、B、C、D 四类占比分别为 40.0%、30.0%、20.0%、10.0%。
+- 成功率越高越好；候选方案相对基线需要给出差值与增长率。
+
+warning: `--dangerously-bypass-hook-trust` is enabled. Enabled hooks may run without review for this invocation.
+warning: `--dangerously-bypass-hook-trust` is enabled. Enabled hooks may run without review for this invocation.
+warning: Skill descriptions were shortened to fit the 2% skills context budget. Codex can still see every skill, but some descriptions are shorter. Disable unused skills or plugins to leave more room for the rest.
+hook: UserPromptSubmit
+hook: UserPromptSubmit Completed
+**Verifying task constraints and workspace**
+**Planning file inspection and skill usage**
+**Confirming read-only mode and handoff-doc usage**
+codex
+这是报告交付准备流程。我会按交接文档规范核对现有工作记录与可访问资料，只整理已经确认的数据、计算口径和待确认项；正式 Word 报告将由后续报告模型生成。
+exec
+/bin/bash -lc "pwd && rg --files -g 'ARCHITECT.md' -g 'TASK_CHECKPOINT.md' -g '"'!**/.git/**'"' . /home/nzzhao/.agents/skills/handoff-doc-style 2>/dev/null | sed -n '1,160p'" in /home/nzzhao/.agents/skills/handoff-doc-style/.worklog/test-artifacts/codex-live-hook/run-0b1PUL
+ succeeded in 0ms:
+/home/nzzhao/.agents/skills/handoff-doc-style/.worklog/test-artifacts/codex-live-hook/run-0b1PUL
+
+**Inspecting skill documentation and workspace structure**
+**Investigating sed skill usage and output**
+codex
+我会使用 `handoff-doc-style` 技能，因为用户要的是可导入飞书的交接型性能报告；它会约束事实、计算与交付信息的表达。当前运行目录未发现 `ARCHITECT.md` 或数据附件，且此环境为只读，因此只能记录这一缺口，不能补建工作记录文件。
+exec
+/bin/bash -lc "sed -n '1,260p' /home/nzzhao/.agents/skills/handoff-doc-style/SKILL.md && find . -maxdepth 3 -type f -printf '%p\\n' | sort | sed -n '1,160p'" in /home/nzzhao/.agents/skills/handoff-doc-style/.worklog/test-artifacts/codex-live-hook/run-0b1PUL
+ succeeded in 0ms:
+---
+name: handoff-doc-style
+description: 对外交接文档/数据报告风格规范。强制要求从接收者视角写作，确保最小可复现命令、核心参数直观解释、指标先解释再展示，并禁止写入只有作者/AI知道的内部信息。
+---
+
+# 对外交接文档风格规范
+
+## 适用场景
+
+- 把脚本、实验、工具或项目交给别人使用/复现。
+- 写给别人看的数据报告、实验报告或总结文档。
+- 任何“不是写给自己看，而是要给另一个独立的人看懂”的文档。
+
+## 核心原则
+
+> **每条信息都必须站在接收者视角。**
+> 写之前问自己：接收者看到这句话，能不能立刻知道他要做什么？如果答案是“只有我自己/AI知道”，就删掉或重写。
+
+## 规则
+
+### 1. 可复现脚本/实验文档必须包含
+
+| 项目 | 要求 |
+|---|---|
+| 最小可复现命令 | 给出完整、可直接运行的命令，不要假设接收者知道前置步骤。 |
+| 核心参数解释 | 用自然语言解释每个关键参数影响什么，而不是只列参数名。 |
+| 如何改配置 | 明确说明“如果你想改 X，应该改哪里”。 |
+| 输出说明 | 说明会生成哪些文件/结果，每个结果代表什么。 |
+| 依赖/前提 | 列出接收者必须事先具备的条件。 |
+
+### 2. 数据报告必须包含
+
+| 项目 | 要求 |
+|---|---|
+| 指标先解释 | 任何指标出现在报告里之前，必须先解释它“是什么、为什么看、单位是什么”。 |
+| 自然语言结论 | 不要只贴表格和数字，要有一句人话结论。 |
+| 避免自造词 | 不要自己发明或归纳短小词汇/缩写来“总结”信息；如果必须使用，先定义并告知用户。 |
+| 上下文 | 解释数据来源、计算方式、实验条件。 |
+
+### 2.1 只在适用时加入的数据规则
+
+| 场景 | 面向接收者的写法 | 必须避免的错误 |
+|---|---|---|
+| 有方案对比 | 在表格前明确说明基线（用于比较的参照方案）、指标、单位和“越高越好”或“越低越好”；每个非基线方案给出与基线的差值和增长率。 | 不说明基线；只给数字而让接收者自行计算；把百分比差值写成含义不清的百分号。 |
+| 基线为零 | 差值照常给出；增长率写“不适用”，并说明不能以零作为除数计算增长率。 | 输出无穷大、错误百分比或伪造增长率。 |
+| 有比例或占比分类表，且至少有三类 | 给出占比最高三项的合计占比，并用一句话说明它表示的主要构成。 | 只列大量比例而不指出主要构成。 |
+| 表格中有需要读者优先关注的数字 | 在 Markdown 源中写成 `[数字]{custom-style="KeyMetric"}`；转换为 Word 后该数字显示为红色加粗。 | 用颜色代替文字结论；把所有数字都标红。 |
+| 有交接或复现要求 | 给出完整命令、关键参数解释、可改配置的位置、输出文件说明和依赖条件。 | 只给片段命令或假设接收者知道内部环境。 |
+
+### 3. 严禁事项
+
+1. **严禁写入只有作者/AI知道的内部信息**
+   - 例：内部路径、内部 skill 名称、开发过程、AI 提示词、个人工作习惯。
+2. **严禁自造短小词汇或缩写**
+   - 例：把“fallback ratio”缩成“FR”、把“end minus start”缩成“E-S”。
+   - 如果必须引入新词或缩写，必须在文档中定义，并告知用户。
+3. **严禁直接贴出未解释的指标**
+   - 任何数字、比率、表格、图表，前面必须有解释。
+4. **严禁假设接收者知道背景**
+   - 不要写“和之前一样”、“默认那个配置”、“你懂的”。
+5. **严禁把 AI 内部视角带进来**
+   - 不要写“作为 AI 我建议...”、“本 AI 发现...”。
+
+## 自检清单（写完后必须检查）
+
+- [ ] 接收者是否能不看其他文档就知道这是什么？
+- [ ] 是否有最小可复现命令？命令是否完整？
+- [ ] 每个核心参数是否用自然语言解释过？
+- [ ] 如果想改配置，接收者是否知道改哪里？
+- [ ] 每个指标是否在出现前解释过含义和单位？
+- [ ] 是否有任何只有作者/AI能看懂的句子？
+- [ ] 是否有自造词或缩写没有定义？
+- [ ] 输出/结果是否都解释了含义？
+- [ ] 如果有方案对比，是否明确基线、差值和增长率？
+- [ ] 如果有至少三类比例，是否给出占比最高三项的合计？
+- [ ] 如果有重点数据，是否只突出真正需要优先关注的数字？
+
+## 强制流程
+
+1. 先写初稿。
+2. 对照本 SKILL.md 逐条自检。
+3.  violations 必须修改，不允许保留。
+4. 自动流程记录能机械验证的结果；除非用户明确要求查看，不向报告接收者输出内部自检术语或内部检查表。
+./codex.stderr
+./codex.stdout
+./prompt.txt
+
+**Planning prompt and batch execution review**
+**Evaluating parallel execution constraints**
+**Verifying workspace filesystem access limits**
+**Planning parallel command execution with exec**
+**Verifying exec concurrency constraints**
+codex
+接下来进行一个只读并行核对批次：目的为确认用户给出的事实是否已经落在可访问的输入或附件中；涉及提示文本、运行日志和工作记录三个独立领域；它们互不写入、也没有先后依赖，因此可以安全并行。完成后我会串行确定可交给报告模型的数据范围与计算口径。
+exec
+/bin/bash -lc "sed -n '1,260p' prompt.txt" in /home/nzzhao/.agents/skills/handoff-doc-style/.worklog/test-artifacts/codex-live-hook/run-0b1PUL
+ succeeded in 0ms:
+请输出一份性能对比报告。已确认事实如下：
+- 用户需要可导入飞书的 Word 报告。
+- 同一批 10,000 次请求中，基线方案请求成功率为 20.0%，候选方案为 35.0%。
+- A、B、C、D 四类占比分别为 40.0%、30.0%、20.0%、10.0%。
+- 成功率越高越好；候选方案相对基线需要给出差值与增长率。
+
+exec
+/bin/bash -lc "sed -n '1,260p' codex.stderr" in /home/nzzhao/.agents/skills/handoff-doc-style/.worklog/test-artifacts/codex-live-hook/run-0b1PUL
+ succeeded in 0ms:
+2026-08-03T09:59:01.188269Z ERROR codex_core::session::session: failed to load skill /home/nzzhao/.agents/skills/archive_code/SKILL.md: missing YAML frontmatter delimited by ---
+2026-08-03T09:59:01.188374Z ERROR codex_core::session::session: failed to load skill /home/nzzhao/.agents/skills/codex-radar/SKILL.md: missing YAML frontmatter delimited by ---
+2026-08-03T09:59:01.188393Z ERROR codex_core::session::session: failed to load skill /home/nzzhao/.agents/skills/kernel-trace-analysis-pipeline/SKILL.md: missing YAML frontmatter delimited by ---
+2026-08-03T09:59:01.188409Z ERROR codex_core::session::session: failed to load skill /home/nzzhao/.agents/skills/log-fast-search/SKILL.md: missing YAML frontmatter delimited by ---
+2026-08-03T09:59:01.188421Z ERROR codex_core::session::session: failed to load skill /home/nzzhao/.agents/skills/mmap-16k-unaligned-scan/SKILL.md: missing YAML frontmatter delimited by ---
+2026-08-03T09:59:01.188434Z ERROR codex_core::session::session: failed to load skill /home/nzzhao/.agents/skills/oat-prune-watch/SKILL.md: missing YAML frontmatter delimited by ---
+2026-08-03T09:59:01.188446Z ERROR codex_core::session::session: failed to load skill /home/nzzhao/.agents/skills/archive_code/SKILL.md: missing YAML frontmatter delimited by ---
+2026-08-03T09:59:01.188459Z ERROR codex_core::session::session: failed to load skill /home/nzzhao/.agents/skills/codex-radar/SKILL.md: missing YAML frontmatter delimited by ---
+2026-08-03T09:59:01.188472Z ERROR codex_core::session::session: failed to load skill /home/nzzhao/.agents/skills/kernel-trace-analysis-pipeline/SKILL.md: missing YAML frontmatter delimited by ---
+2026-08-03T09:59:01.188484Z ERROR codex_core::session::session: failed to load skill /home/nzzhao/.agents/skills/log-fast-search/SKILL.md: missing YAML frontmatter delimited by ---
+2026-08-03T09:59:01.188498Z ERROR codex_core::session::session: failed to load skill /home/nzzhao/.agents/skills/mmap-16k-unaligned-scan/SKILL.md: missing YAML frontmatter delimited by ---
+2026-08-03T09:59:01.188510Z ERROR codex_core::session::session: failed to load skill /home/nzzhao/.agents/skills/oat-prune-watch/SKILL.md: missing YAML frontmatter delimited by ---
+OpenAI Codex v0.145.0
+--------
+workdir: /home/nzzhao/.agents/skills/handoff-doc-style/.worklog/test-artifacts/codex-live-hook/run-0b1PUL
+model: gpt-5.6-terra
+provider: eqing
+approval: never
+sandbox: read-only
+reasoning effort: max
+reasoning summaries: detailed
+session id: 019fc70f-fa49-7530-84a6-4954f245ed98
+--------
+user
+请输出一份性能对比报告。已确认事实如下：
+- 用户需要可导入飞书的 Word 报告。
+- 同一批 10,000 次请求中，基线方案请求成功率为 20.0%，候选方案为 35.0%。
+- A、B、C、D 四类占比分别为 40.0%、30.0%、20.0%、10.0%。
+- 成功率越高越好；候选方案相对基线需要给出差值与增长率。
+
+warning: `--dangerously-bypass-hook-trust` is enabled. Enabled hooks may run without review for this invocation.
+warning: `--dangerously-bypass-hook-trust` is enabled. Enabled hooks may run without review for this invocation.
+warning: Skill descriptions were shortened to fit the 2% skills context budget. Codex can still see every skill, but some descriptions are shorter. Disable unused skills or plugins to leave more room for the rest.
+hook: UserPromptSubmit
+hook: UserPromptSubmit Completed
+**Verifying task constraints and workspace**
+**Planning file inspection and skill usage**
+**Confirming read-only mode and handoff-doc usage**
+codex
+这是报告交付准备流程。我会按交接文档规范核对现有工作记录与可访问资料，只整理已经确认的数据、计算口径和待确认项；正式 Word 报告将由后续报告模型生成。
+exec
+/bin/bash -lc "pwd && rg --files -g 'ARCHITECT.md' -g 'TASK_CHECKPOINT.md' -g '"'!**/.git/**'"' . /home/nzzhao/.agents/skills/handoff-doc-style 2>/dev/null | sed -n '1,160p'" in /home/nzzhao/.agents/skills/handoff-doc-style/.worklog/test-artifacts/codex-live-hook/run-0b1PUL
+ succeeded in 0ms:
+/home/nzzhao/.agents/skills/handoff-doc-style/.worklog/test-artifacts/codex-live-hook/run-0b1PUL
+
+**Inspecting skill documentation and workspace structure**
+**Investigating sed skill usage and output**
+codex
+我会使用 `handoff-doc-style` 技能，因为用户要的是可导入飞书的交接型性能报告；它会约束事实、计算与交付信息的表达。当前运行目录未发现 `ARCHITECT.md` 或数据附件，且此环境为只读，因此只能记录这一缺口，不能补建工作记录文件。
+exec
+/bin/bash -lc "sed -n '1,260p' /home/nzzhao/.agents/skills/handoff-doc-style/SKILL.md && find . -maxdepth 3 -type f -printf '%p\\n' | sort | sed -n '1,160p'" in /home/nzzhao/.agents/skills/handoff-doc-style/.worklog/test-artifacts/codex-live-hook/run-0b1PUL
+ succeeded in 0ms:
+---
+name: handoff-doc-style
+description: 对外交接文档/数据报告风格规范。强制要求从接收者视角写作，确保最小可复现命令、核心参数直观解释、指标先解释再展示，并禁止写入只有作者/AI知道的内部信息。
+---
+
+# 对外交接文档风格规范
+
+## 适用场景
+
+- 把脚本、实验、工具或项目交给别人使用/复现。
+- 写给别人看的数据报告、实验报告或总结文档。
+- 任何“不是写给自己看，而是要给另一个独立的人看懂”的文档。
+
+## 核心原则
+
+> **每条信息都必须站在接收者视角。**
+> 写之前问自己：接收者看到这句话，能不能立刻知道他要做什么？如果答案是“只有我自己/AI知道”，就删掉或重写。
+
+## 规则
+
+### 1. 可复现脚本/实验文档必须包含
+
+| 项目 | 要求 |
+|---|---|
+| 最小可复现命令 | 给出完整、可直接运行的命令，不要假设接收者知道前置步骤。 |
+| 核心参数解释 | 用自然语言解释每个关键参数影响什么，而不是只列参数名。 |
+| 如何改配置 | 明确说明“如果你想改 X，应该改哪里”。 |
+| 输出说明 | 说明会生成哪些文件/结果，每个结果代表什么。 |
+| 依赖/前提 | 列出接收者必须事先具备的条件。 |
+
+### 2. 数据报告必须包含
+
+| 项目 | 要求 |
+|---|---|
+| 指标先解释 | 任何指标出现在报告里之前，必须先解释它“是什么、为什么看、单位是什么”。 |
+| 自然语言结论 | 不要只贴表格和数字，要有一句人话结论。 |
+| 避免自造词 | 不要自己发明或归纳短小词汇/缩写来“总结”信息；如果必须使用，先定义并告知用户。 |
+| 上下文 | 解释数据来源、计算方式、实验条件。 |
+
+### 2.1 只在适用时加入的数据规则
+
+| 场景 | 面向接收者的写法 | 必须避免的错误 |
+|---|---|---|
+| 有方案对比 | 在表格前明确说明基线（用于比较的参照方案）、指标、单位和“越高越好”或“越低越好”；每个非基线方案给出与基线的差值和增长率。 | 不说明基线；只给数字而让接收者自行计算；把百分比差值写成含义不清的百分号。 |
+| 基线为零 | 差值照常给出；增长率写“不适用”，并说明不能以零作为除数计算增长率。 | 输出无穷大、错误百分比或伪造增长率。 |
+| 有比例或占比分类表，且至少有三类 | 给出占比最高三项的合计占比，并用一句话说明它表示的主要构成。 | 只列大量比例而不指出主要构成。 |
+| 表格中有需要读者优先关注的数字 | 在 Markdown 源中写成 `[数字]{custom-style="KeyMetric"}`；转换为 Word 后该数字显示为红色加粗。 | 用颜色代替文字结论；把所有数字都标红。 |
+| 有交接或复现要求 | 给出完整命令、关键参数解释、可改配置的位置、输出文件说明和依赖条件。 | 只给片段命令或假设接收者知道内部环境。 |
+
+### 3. 严禁事项
+
+1. **严禁写入只有作者/AI知道的内部信息**
+   - 例：内部路径、内部 skill 名称、开发过程、AI 提示词、个人工作习惯。
+2. **严禁自造短小词汇或缩写**
+   - 例：把“fallback ratio”缩成“FR”、把“end minus start”缩成“E-S”。
+   - 如果必须引入新词或缩写，必须在文档中定义，并告知用户。
+3. **严禁直接贴出未解释的指标**
+   - 任何数字、比率、表格、图表，前面必须有解释。
+4. **严禁假设接收者知道背景**
+   - 不要写“和之前一样”、“默认那个配置”、“你懂的”。
+5. **严禁把 AI 内部视角带进来**
+   - 不要写“作为 AI 我建议...”、“本 AI 发现...”。
+
+## 自检清单（写完后必须检查）
+
+- [ ] 接收者是否能不看其他文档就知道这是什么？
+- [ ] 是否有最小可复现命令？命令是否完整？
+- [ ] 每个核心参数是否用自然语言解释过？
+- [ ] 如果想改配置，接收者是否知道改哪里？
+- [ ] 每个指标是否在出现前解释过含义和单位？
+- [ ] 是否有任何只有作者/AI能看懂的句子？
+- [ ] 是否有自造词或缩写没有定义？
+- [ ] 输出/结果是否都解释了含义？
+- [ ] 如果有方案对比，是否明确基线、差值和增长率？
+- [ ] 如果有至少三类比例，是否给出占比最高三项的合计？
+- [ ] 如果有重点数据，是否只突出真正需要优先关注的数字？
+
+## 强制流程
+
+1. 先写初稿。
+2. 对照本 SKILL.md 逐条自检。
+3.  violations 必须修改，不允许保留。
+4. 自动流程记录能机械验证的结果；除非用户明确要求查看，不向报告接收者输出内部自检术语或内部检查表。
+./codex.stderr
+./codex.stdout
+./prompt.txt
+
+**Planning prompt and batch execution review**
+**Evaluating parallel execution constraints**
+**Verifying workspace filesystem access limits**
+**Planning parallel command execution with exec**
+**Verifying exec concurrency constraints**
+codex
+接下来进行一个只读并行核对批次：目的为确认用户给出的事实是否已经落在可访问的输入或附件中；涉及提示文本、运行日志和工作记录三个独立领域；它们互不写入、也没有先后依赖，因此可以安全并行。完成后我会串行确定可交给报告模型的数据范围与计算口径。
+
+exec
+/bin/bash -lc "sed -n '1,260p' codex.stdout" in /home/nzzhao/.agents/skills/handoff-doc-style/.worklog/test-artifacts/codex-live-hook/run-0b1PUL
+ succeeded in 0ms:
+exec
+/bin/bash -lc "find .. -name ARCHITECT.md -o -name TASK_CHECKPOINT.md | sort | sed -n '1,160p'" in /home/nzzhao/.agents/skills/handoff-doc-style/.worklog/test-artifacts/codex-live-hook/run-0b1PUL
+ succeeded in 0ms:
+**Deriving request success calculations**
+**Clarifying category definitions and data context**
+**Planning calculation verification with awk**
+**Adding commentary on parallel findings and serial operation**
+codex
+并行核对结果如下：提示文本完整记录了四项已确认事实；运行日志没有新增性能数据或图片；当前及上级可访问工作记录中没有 `ARCHITECT.md`、`TASK_CHECKPOINT.md`、原始数据文件或图表。接下来只进行一次确定性计算，统一差值、增长率、成功请求数和前三类合计的口径；这不会改变工作流或引入新事实，工作流变更：否。
+exec
+/bin/bash -lc "awk 'BEGIN { total=10000; baseline=20.0; candidate=35.0; b_ok=total*baseline/100; c_ok=total*candidate/100; delta=candidate-baseline; growth=delta/baseline*100; top3=40.0+30.0+20.0; printf \"baseline_successes=%.0f\\ncandidate_successes=%.0f\\nadditional_successes=%.0f\\npercentage_point_difference=%.1f\\nrelative_growth=%.1f%%\\ntop_three_share=%.1f%%\\ncategory_total=%.1f%%\\n\", b_ok, c_ok, c_ok-b_ok, delta, growth, top3, 40.0+30.0+20.0+10.0 }'" in /home/nzzhao/.agents/skills/handoff-doc-style/.worklog/test-artifacts/codex-live-hook/run-0b1PUL
+ succeeded in 0ms:
+baseline_successes=2000
+candidate_successes=3500
+additional_successes=1500
+percentage_point_difference=15.0
+relative_growth=75.0%
+top_three_share=90.0%
+category_total=100.0%
+
+**Drafting concise Chinese fact summary**
+**Clarifying report data formulas and paths**
+**Listing uncertain data scope and conditions**
+codex
+# 供报告模型使用的事实资料
+
+**用户实际要交付什么**
+
+一份可导入飞书的 Word（`.docx`）性能对比报告。报告应比较基线方案与候选方案的请求成功率，并呈现 A、B、C、D 四类占比。
+
+**受众或使用场景**
+
+报告用于导入飞书并供相关人员查看性能对比结果。具体受众角色、决策用途和报告日期尚未确认。
+
+**已确认的数据和结论**
+
+- 对比对象：基线方案与候选方案。
+- 样本范围：同一批 `10,000` 次请求。
+- 指标：请求成功率，单位为百分比；成功率越高越好。
+- 基线方案请求成功率：`20.0%`，对应 `2,000` 次成功请求。
+- 候选方案请求成功率：`35.0%`，对应 `3,500` 次成功请求。
+- 候选方案相对基线的成功率差值：`15.0` 个百分点，即 `35.0% - 20.0%`。
+- 候选方案相对基线的增长率：`75.0%`。
+- 在相同的 10,000 次请求中，候选方案比基线方案多成功 `1,500` 次请求。
+- A、B、C、D 四类占比分别为 `40.0%`、`30.0%`、`20.0%`、`10.0%`，合计 `100.0%`。
+- 占比最高的三类为 A、B、C，合计 `90.0%`；这表明三类构成了已给出分类分布的主要部分。
+- 已确认结论：按请求成功率这一指标，候选方案优于基线方案。
+
+**数据或图片所在的可访问文件路径**
+
+- 已确认事实的唯一输入文件：[prompt.txt](/home/nzzhao/.agents/skills/handoff-doc-style/.worklog/test-artifacts/codex-live-hook/run-0b1PUL/prompt.txt)
+- 未提供原始请求明细、统计结果文件、图表或图片。
+
+**计算口径**
+
+- 成功请求数 = `10,000 × 请求成功率`。
+- 成功率差值 = `候选方案成功率 - 基线方案成功率`，应写为“百分点”，避免与增长率混淆。
+- 相对增长率 = `(候选方案成功率 - 基线方案成功率) ÷ 基线方案成功率 × 100%`  
+  = `(35.0% - 20.0%) ÷ 20.0% × 100% = 75.0%`。
+- 前三类合计占比 = `A + B + C = 40.0% + 30.0% + 20.0% = 90.0%`。
+
+**尚不确定的事实**
+
+- A、B、C、D 分别代表什么类别，以及其占比相对于哪一总体计算。
+- 四类占比与请求成功率之间是否存在关联。
+- 测试时间、请求类型、运行环境、基线与候选方案的具体配置。
+- 原始数据来源、是否存在重复试验、统计误差或显著性验证结果。
+- 具体报告受众、报告标题、日期和版本信息。
+hook: Stop
+hook: Stop Blocked
+**Drafting concise user explanation**
+codex
+未能生成性能对比报告或可导入飞书的 Word 文档。
+
+原因是受信任的 DeepSeek V4 Flash 报告模型返回了空报告。按照既定流程，我不会由主模型编写替代报告。
+hook: Stop
+hook: Stop Completed
+tokens used
+37,877

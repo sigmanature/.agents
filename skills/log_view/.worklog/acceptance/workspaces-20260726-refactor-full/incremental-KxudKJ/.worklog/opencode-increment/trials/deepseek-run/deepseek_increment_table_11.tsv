@@ -1,0 +1,5 @@
+metric	value
+batch_size	24
+error_rate	0.3319
+coverage_pct	64.64
+duration_s	2567

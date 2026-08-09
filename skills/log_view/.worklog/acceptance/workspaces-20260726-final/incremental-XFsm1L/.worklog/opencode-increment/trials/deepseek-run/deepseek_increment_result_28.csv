@@ -1,0 +1,5 @@
+metric,value
+latency_ms,117
+throughput_reqps,5493
+error_rate,0.586600
+memory_mb,6656

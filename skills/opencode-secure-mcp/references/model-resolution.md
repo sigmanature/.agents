@@ -13,7 +13,7 @@ Avoid spending agent context on provider/model discovery before every `opencode`
    - Resolve to the first entry in `~/.local/state/opencode/model.json` `recent`.
    - Report `resolution_source=recent_default`.
 3. Built-in short aliases
-   - Supported aliases currently include `kimi`, `deepseek`, `qwen`, `glm`, `gpt`, `claude`, and `minimax`.
+   - Supported aliases currently include `kimi`, `deepseek`, `flash`, `qwen`, `glm`, `gpt`, `claude`, and `minimax`.
    - Match aliases against validated local `recent` then `variant` entries.
    - Report `resolution_source=alias_builtin`.
 4. Provider-less validated suffixes

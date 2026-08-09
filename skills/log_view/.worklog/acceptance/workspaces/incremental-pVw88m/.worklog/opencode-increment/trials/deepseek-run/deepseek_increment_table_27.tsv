@@ -1,0 +1,6 @@
+metric	value
+latency_ms	214
+throughput_rps	1896
+error_rate	.904
+samples	8552
+confidence	.380

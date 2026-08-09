@@ -1,93 +1,34 @@
 # QGA startup troubleshooting
 
-This playbook captures recurring failures observed while starting QEMU for QGA-driven workflows.
+Start the VM with the foreground supervisor:
 
-## Required verification sequence
-Run in this exact order after start:
-
-1. Process check:
 ```bash
-ps -ef | grep -E 'qemu-system-aarch64|qemu_start_ori.sh' | grep -v grep
+source .vars.sh && exec bash .agents/tools/vm_start_fg.sh --log-dir .worklog/vm
 ```
 
-2. Socket check:
-```bash
-ls -l /tmp/qga.sock /tmp/qemu-qmp.sock
-```
+The VM is usable only after it prints `status=ready`. Its event and console
+logs are the evidence for the startup result.
 
-3. Handshake check:
-```bash
-python3 .agents/tools/qga_exec.py --timeout 15 --sock /tmp/qga.sock 'echo qga_ok && uname -a'
-```
+## `reason=live_qemu`
 
-Only when all three pass, treat VM as ready.
+A real QEMU process is already running. Do not create another instance on the
+same sockets and forwarded ports. Inspect or intentionally stop that exact
+process first.
 
-## Symptom: wrapper says started, but no qemu process
+## `reason=launcher_exit`
 
-- Typical signal:
-  - `vm_start_bg.sh` prints pid/log paths
-  - `ps` shows no `qemu-system-aarch64`
-  - launch log only has config header
-- Action:
-  - do not claim success
-  - rerun in foreground diagnosis mode:
-```bash
-timeout 15 bash myscripts/qemu_start_ori.sh --log /tmp/qemu_probe.log
-```
-  - capture full stderr/stdout reason
+`qemu_start_ori.sh` ended before QGA readiness. Read `guest_console.log` and
+`vm_start_fg.log`; the former contains guest boot/panic output and the latter
+contains the PID and readiness sequence.
 
-## Symptom: host-side `nohup ... < /dev/null &` backgrounding exits quickly
+## `reason=readiness_timeout`
 
-- Typical signal:
-  - launcher returns quickly
-  - console log stays empty
-  - `/tmp/qga.sock` or `/tmp/qemu-qmp.sock` may appear briefly and then disappear
-  - `ps` no longer shows the real `qemu-system-aarch64`
-- Cause:
-  - backgrounding a foreground stdio-based launcher purely from the host shell is fragile because the VM still depends on a tty-shaped console backend
-- Action:
-  - rerun the launcher in a real PTY for diagnosis
-  - if you need a detached boot path, use a launcher that was designed for non-stdio startup rather than `nohup` around the interactive foreground path
+QEMU, a socket, or the QGA handshake did not become ready within the selected
+deadline. Read both logs, then correct the observed issue before starting a
+new VM.
 
-## Symptom: socket exists but QGA `ConnectionRefusedError`
+## QGA command fails after `status=ready`
 
-- Means stale socket path or no active listener.
-- Action:
-  - verify real process tree
-  - remove stale socket only when no active qemu owns it
-  - relaunch and re-run handshake
-
-## Symptom: QGA `FileNotFoundError` on `/tmp/qga.sock`
-
-- Typical signal:
-  - background launcher printed only the config header
-  - `ps` shows no `qemu-system-aarch64`
-  - `python3 .agents/tools/qga_exec.py ...` fails with `FileNotFoundError: [Errno 2] No such file or directory`
-- Action:
-  - classify it as the same false-positive startup family
-  - do not trust wrapper exit status by itself
-  - re-check the real QEMU process first, then relaunch in foreground diagnosis mode if needed
-
-## Symptom: bind failure in restricted environment
-
-- Error:
-  - `Failed to bind socket to /tmp/qga.sock: Operation not permitted`
-- Action:
-  - start VM outside sandbox restrictions
-  - re-check sockets and handshake
-
-## Symptom: foreground boot works but background launch appears flaky
-
-- Action:
-  - keep one foreground PTY session for stabilization by using `myscripts/qemu_start_ori.sh`
-  - run guest setup, dynamic-debug enablement, and test orchestration through QGA in parallel host shells
-  - once root cause identified, return to background mode
-
-## Reporting template
-
-```text
-command/script: <start/check command>
-status: success | failed | blocked
-log: <launcher log / console log path>
-next step: <exact command>
-```
+Check the stored QEMU PID first. If it is still alive, inspect the guest console
+and rerun the QGA handshake. If it is gone, preserve the console and event logs
+as the startup/exit evidence before launching a new VM.

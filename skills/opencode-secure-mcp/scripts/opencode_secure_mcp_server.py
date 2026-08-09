@@ -40,6 +40,7 @@ SEARCH_MODEL = "Internal-Mini/azure_openai/gpt-5-mini"
 BUILTIN_MODEL_ALIASES = {
     "kimi": ("kimi",),
     "deepseek": ("deepseek",),
+    "flash": ("flash",),
     "qwen": ("qwen",),
     "glm": ("glm",),
     "gpt": ("gpt",),

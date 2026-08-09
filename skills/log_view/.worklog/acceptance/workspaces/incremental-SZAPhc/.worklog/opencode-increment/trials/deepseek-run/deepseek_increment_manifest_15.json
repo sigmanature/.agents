@@ -1,0 +1,13 @@
+{
+  "experiment_id": "deepseek-increment-15",
+  "model": "deepseek-v4-flash",
+  "timestamp": "2026-07-20T15:00:00Z",
+  "config": {
+    "batch_size": 25,
+    "max_tokens": 3463,
+    "temperature": 0.7,
+    "top_p": 0.95
+  },
+  "status": "completed",
+  "total_requests": 22193
+}

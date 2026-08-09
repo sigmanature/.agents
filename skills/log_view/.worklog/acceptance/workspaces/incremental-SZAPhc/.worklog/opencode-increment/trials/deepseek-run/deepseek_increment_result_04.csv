@@ -1,0 +1,6 @@
+metric,value
+latency_ms,401
+throughput_rps,6143
+memory_mb,1910
+cpu_pct,9.9
+error_rate,0.1911
