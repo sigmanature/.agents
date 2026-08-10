@@ -1,0 +1,4 @@
+2026-08-09T23:24:40 POST editor-config ok
+2026-08-09T23:24:40 GET editor-config ok
+2026-08-09T23:24:40 POST editor-config fail: editor_command 必须且只能包含一个 {file} 占位符
+2026-08-09T23:24:40 GET editor-config ok

@@ -1,0 +1,50 @@
+# D4 域 SMOKE.txt — describe_round + params_maintain_hook + C16 切换规格
+
+运行时间：2026-08-09
+运行命令：`python3 -m unittest tests.test_describe_round tests.test_params_maintain_hook`
+
+## pass/fail 计数
+
+- 总用例：22
+- 通过：22
+- 失败：0
+- 错误：0
+
+## 用例明细
+
+tests/test_describe_round.py（9 个，全过）：
+- test_context_collects_manifest_architect_fail：manifest/ARCHITECT.md/FAIL_SUMMARY.md 上下文拼装
+- test_list_files_relative_to_workspace：文件清单相对 workspace 路径
+- test_prompt_contains_context_and_file_list：提示词含上下文与文件清单
+- test_parse_purposes_tolerates_fence_and_prefix：JSON 围栏/前缀容忍
+- test_parse_purposes_rejects_non_json：畸形 JSON 报错
+- test_write_back_to_sqlite_store：真实 RegistryStore 临时 sqlite 写回（purpose + purposed 标签）
+- test_unregistered_files_skipped：未注册文件跳过
+- test_dry_run_does_not_write：dry-run 不写回
+- test_missing_manifest_raises_with_path：缺 manifest.json 报错带路径
+
+tests/test_params_maintain_hook.py（13 个，全过）：
+- test_request_classifier：改 PARAMS.md 意图检测正反例
+- test_user_prompt_detects_intent_and_saves_state：user-prompt 挂状态
+- test_user_prompt_miss_has_no_output_or_state：非意图不挂状态
+- test_stop_maintains_and_writes_back：模型 mock + parse mock → 写回 PARAMS.md
+- test_stop_blocks_on_malformed_table_and_keeps_original：畸形表 block，原文件字节不变
+- test_stop_blocks_when_no_active_state：无状态返回空
+- test_stop_blocks_when_params_md_missing：找不到 PARAMS.md → block
+- test_extract_table_text_strips_fence：围栏剥离
+- test_default_parse_fn_reports_missing_params_lib：params_lib 未落地时报错（诚实边界）
+- test_find_params_md_from_event_path / from_cwd：定位 PARAMS.md 两条路径
+- test_opencode_entry_uses_same_core：opencode 入口单事件执行维护
+- test_opencode_no_intent_allows：无意图 allow
+
+## 额外冒烟（无网络路径）
+
+- 两个脚本 `--help` 正常
+- `describe_round.py <不存在的目录>` 报"轮次目录不存在"
+- codex `user-prompt` stdin JSON 入口正常（输出空，不挂状态）
+- codex `opencode` stdin JSON 入口正常（无意图 → allow）
+- 模型调用、params_lib 回验在单测中全部 mock，未真调网络
+
+## 失败摘要
+
+无。

@@ -1,0 +1,12 @@
+{
+  "model": "deepseek/deepseek-v4-flash",
+  "file_count": 121,
+  "breakdown": {
+    "csv": 30,
+    "tsv": 30,
+    "summary_md": 25,
+    "manifest_json": 25,
+    "log": 10,
+    "generation_manifest": 1
+  }
+}

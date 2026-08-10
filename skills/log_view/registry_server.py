@@ -15,11 +15,13 @@ import mimetypes
 import os
 import signal
 import socket
+import subprocess
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -29,6 +31,12 @@ from typing import Any, Optional
 from registry_dashboard import render_dashboard
 from registry_scanner import RegistryWatcher, scan_workspace
 from registry_store import RegistryStore
+
+# C13: tail 大文件阈值（server 侧第二道防线；前端经 __TAIL_MAX__ 注入同源）。
+TAIL_MAX_BYTES = 50 * 1024 * 1024
+_TAIL_CHUNK_MAX = 256 * 1024
+# C12: progress.json 白名单字段（其余一律丢弃）。
+_RUNNING_WHITELIST = ("round", "phase", "percent", "eta", "updated_at", "active_logs")
 
 def lan_ip() -> str:
     """Return this machine's primary LAN IP, or loopback when probing fails."""
@@ -137,6 +145,23 @@ class RegistryRequestHandler(BaseHTTPRequestHandler):
         if route == "/api/entries":
             self._json(self.store.all_entries())
             return
+        if route == "/api/running":
+            self._json(self._collect_running(fresh_seconds=self._int(query, "fresh", 300)))
+            return
+        if route == "/api/tail/sources":
+            self._json(self._tail_sources())
+            return
+        if route == "/api/tail":
+            self._json(self._tail_file(query.get("file", [""])[0], self._int(query, "from", 0), self._int(query, "limit", 65536)))
+            return
+        if route == "/api/open":
+            self._json(self._open_in_editor(query.get("file", [""])[0]))
+            return
+        if route == "/api/editor-config":
+            self._log_toollog("GET editor-config", "ok")
+            payload, status = self._get_editor_config()
+            self._json(payload, status)
+            return
         if route.startswith("/api/entries/") and route.endswith("/download"):
             entry_id = route[len("/api/entries/"):-len("/download")].strip("/")
             self._download(entry_id)
@@ -156,6 +181,13 @@ class RegistryRequestHandler(BaseHTTPRequestHandler):
         if route == "/_refresh":
             result = scan_workspace(self.store)
             self._json({"status": "refreshed", "changed": result.changed, "revision": self.store.revision()})
+            return
+        if route == "/api/editor-config":
+            length = int(self.headers.get("Content-Length", 0) or 0)
+            body = self.rfile.read(length) if length else b""
+            payload, status = self._set_editor_config(body)
+            self._log_toollog("POST editor-config", "ok" if payload.get("ok") else f"fail: {payload.get('error')}")
+            self._json(payload, status)
             return
         self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
 
@@ -226,6 +258,200 @@ class RegistryRequestHandler(BaseHTTPRequestHandler):
                     self.wfile.write(chunk)
         except (OSError, BrokenPipeError):
             return
+
+    def _log_toollog(self, action: str, result: str) -> None:
+        try:
+            log_dir = self.workspace / "event_layer" / "toollog"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            line = f"{datetime.now().isoformat(timespec='seconds')} {action} {result}\n"
+            with (log_dir / "registry_server.log").open("a", encoding="utf-8") as handle:
+                handle.write(line)
+        except OSError:
+            return
+
+    def _collect_running(self, fresh_seconds: int = 300) -> dict[str, Any]:
+        """C12: 收集所有``.worklog/<topic>/rounds/<round>/progress.json``。
+
+        只认该形态（其余位置的 progress.json 忽略）；按 ``mtime + fresh_seconds``
+        划分 fresh/stale；解析失败记入 broken 不中断。
+        """
+        now = time.time()
+        fresh: list[dict[str, Any]] = []
+        stale: list[dict[str, Any]] = []
+        broken: list[dict[str, Any]] = []
+        root = self.workspace.resolve()
+        for path in sorted(root.rglob("progress.json")):
+            try:
+                relative = path.relative_to(root)
+            except ValueError:
+                continue
+            parts = relative.parts
+            if len(parts) != 5 or parts[0] != ".worklog" or parts[2] != "rounds":
+                continue
+            topic, round_name = parts[1], parts[3]
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                mtime = path.stat().st_mtime
+            except (OSError, json.JSONDecodeError) as exc:
+                broken.append({"path": relative.as_posix(), "error": f"json decode failed: {exc}"})
+                continue
+            if not isinstance(data, dict):
+                broken.append({"path": relative.as_posix(), "error": "not a json object"})
+                continue
+            progress = {key: data[key] for key in _RUNNING_WHITELIST if key in data}
+            record = {
+                "topic": topic,
+                "round": round_name,
+                "path": relative.as_posix(),
+                "updated_at": data.get("updated_at"),
+                "progress": progress,
+            }
+            (fresh if mtime + fresh_seconds >= now else stale).append(record)
+        return {"fresh": fresh, "stale": stale, "broken": broken}
+
+    def _tail_sources(self) -> dict[str, Any]:
+        """C13: 扫描 workspace 下所有 ``log_paths.json``，返回可 tail 的日志来源。"""
+        sources: list[dict[str, Any]] = []
+        broken: list[dict[str, Any]] = []
+        root = self.workspace.resolve()
+        for log_paths in sorted(root.rglob("log_paths.json")):
+            try:
+                relative = log_paths.relative_to(root)
+            except ValueError:
+                continue
+            parts = relative.parts
+            topic = parts[1] if len(parts) == 5 and parts[0] == ".worklog" and parts[2] == "rounds" else ""
+            round_name = parts[3] if topic else ""
+            try:
+                data = json.loads(log_paths.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                broken.append({"path": relative.as_posix(), "error": f"json decode failed: {exc}"})
+                continue
+            if not isinstance(data, dict) or not isinstance(data.get("logs"), dict):
+                broken.append({"path": relative.as_posix(), "error": "missing logs map"})
+                continue
+            logs = []
+            for label, raw_path in data["logs"].items():
+                resolved = self._safe_workspace_path(str(raw_path))
+                if not resolved or not resolved.is_file():
+                    continue
+                try:
+                    size_bytes = resolved.stat().st_size
+                except OSError:
+                    size_bytes = 0
+                logs.append({"label": str(label), "path": str(raw_path), "size_bytes": size_bytes})
+            sources.append({"topic": topic, "round": round_name, "log_paths_path": relative.as_posix(), "logs": logs})
+        return {"sources": sources, "broken": broken}
+
+    def _tail_file(self, raw_path: str, from_offset: int, limit: int) -> dict[str, Any]:
+        """C13: 增量 tail。越界 403、>50MB 413、不存在 404。"""
+        file_path = self._safe_workspace_path(raw_path)
+        if not file_path:
+            self._json({"error": "forbidden"}, HTTPStatus.FORBIDDEN)
+            return {}
+        try:
+            size = file_path.stat().st_size
+        except OSError:
+            self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
+            return {}
+        if size > TAIL_MAX_BYTES:
+            self._json({"error": "too_large", "size_bytes": size, "max_bytes": TAIL_MAX_BYTES}, HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+            return {}
+        count = min(max(int(limit), 0), _TAIL_CHUNK_MAX)
+        start = max(int(from_offset), 0)
+        try:
+            with file_path.open("rb") as handle:
+                handle.seek(start)
+                chunk = handle.read(count)
+        except OSError:
+            self._json({"error": "read failed"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+            return {}
+        end = start + len(chunk)
+        return {"file": raw_path, "offset": end, "eof": end >= size, "chunk": chunk.decode("utf-8", errors="replace"), "size_bytes": size}
+
+    def _editor_config_path(self) -> Path:
+        return self.workspace / "event_layer" / "editor_config.json"
+
+    def _load_editor_config(self) -> dict[str, Any]:
+        path = self._editor_config_path()
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return {"editor_command": []}
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("not a json object")
+        return data
+
+    @staticmethod
+    def _validate_editor_command(command: Any) -> Optional[str]:
+        if not isinstance(command, list) or not command:
+            return "editor_command 必须是非空数组"
+        if not all(isinstance(part, str) for part in command):
+            return "editor_command 必须全部是字符串"
+        if len(command) == 1 and command[0] == "{file}":
+            return "editor_command 至少需要一个程序名（{file} 不能单独成命令词）"
+        if " ".join(command).count("{file}") != 1:
+            return "editor_command 必须且只能包含一个 {file} 占位符"
+        return None
+
+    def _set_editor_config(self, body: bytes) -> tuple[dict[str, Any], int]:
+        try:
+            data = json.loads(body.decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+            return {"ok": False, "error": "invalid json"}, HTTPStatus.BAD_REQUEST
+        if not isinstance(data, dict):
+            return {"ok": False, "error": "invalid json"}, HTTPStatus.BAD_REQUEST
+        command = data.get("editor_command")
+        reason = self._validate_editor_command(command)
+        if reason:
+            return {"ok": False, "error": reason}, HTTPStatus.BAD_REQUEST
+        payload = {"editor_command": command, "updated_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S")}
+        path = self._editor_config_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporary.replace(path)
+        return {"ok": True}, HTTPStatus.OK
+
+    def _get_editor_config(self) -> tuple[dict[str, Any], int]:
+        try:
+            config = self._load_editor_config()
+        except (json.JSONDecodeError, ValueError) as exc:
+            return {"error": f"配置损坏: {exc}"}, HTTPStatus.INTERNAL_SERVER_ERROR
+        command = config.get("editor_command")
+        if not isinstance(command, list) or not all(isinstance(part, str) for part in command):
+            command = []
+        return {"editor_command": command}, HTTPStatus.OK
+
+    def _open_in_editor(self, raw_path: str) -> dict[str, Any]:
+        """C14: server-exec 打开。shell=False + 参数数组 + 单个 {file} 占位符。"""
+        file_path = self._safe_workspace_path(raw_path)
+        if not file_path:
+            return {"ok": False, "error": "forbidden"}
+        if not file_path.is_file():
+            return {"ok": False, "error": "not found"}
+        try:
+            config = self._load_editor_config()
+        except (json.JSONDecodeError, ValueError) as exc:
+            return {"ok": False, "error": f"配置损坏: {exc}"}
+        command = config.get("editor_command")
+        if not isinstance(command, list) or not command or not all(isinstance(part, str) for part in command):
+            return {"ok": False, "error": "未配置编辑器（见设置面板）"}
+        if " ".join(command).count("{file}") != 1:
+            return {"ok": False, "error": "未配置编辑器（见设置面板）"}
+        expanded = [part.replace("{file}", file_path.as_posix()) for part in command]
+        try:
+            process = subprocess.Popen(
+                expanded,
+                shell=False,
+                cwd=str(self.workspace),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except (OSError, ValueError) as exc:
+            return {"ok": False, "error": f"编辑器不可用: {exc}"}
+        return {"ok": True, "pid": process.pid, "file": raw_path}
 
 
 def create_server(workspace: Path | str, host: str = "127.0.0.1", port: int = 0, *, watch: bool = False, watch_interval: float = 1.0, store: Optional[RegistryStore] = None) -> ThreadingRegistryServer:

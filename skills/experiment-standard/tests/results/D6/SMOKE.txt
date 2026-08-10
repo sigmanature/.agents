@@ -1,0 +1,33 @@
+# D6 域 SMOKE — log_view 看板增强补丁规格（C12–C15）
+
+- 域：D6（C12 实时进度视图 / C13 多来源日志面板 / C14 路径操作+server-exec 打开 / C15 编辑器配置）
+- 性质：只产文档域（§8），不写代码、不跑测试、不改 log_view 源码
+- 时间：2026-08-09
+
+## 交付物（本域独占路径）
+
+| 文件 | 状态 |
+|---|---|
+| docs/patches/log_view_dashboard.md | ✅ 已产出（C12/C13/C14/C15 四节 + 待定项标注 + 改动总表） |
+| docs/patches/D6_test_spec.md | ✅ 已产出（T12–T15 服务端用例 24 条、U12–U15 UI 用例 18 条、R-1~R-5 回归 5 条） |
+
+## 自检（仅限文档结构，无代码执行）
+
+- pass：2 份规格文档存在且非空
+- pass：log_view 源码零改动（未 touch registry_dashboard.py / registry_server.py / registry_store.py / registry_cli.py / log_registry.py）
+- pass：明确标注"跨机 deeplink/Remote-SSH 为待定，本域不设计不实现"
+- pass：未写可执行代码、未跑测试（本域 SOP 不要求）
+
+## pass/fail 计数
+
+- pass: 4（文档数量 2 × 检查项 2）
+- fail: 0
+
+## 失败摘要
+
+无。
+
+## 结论
+
+已产出规格文档 2 份，待架构师审后由后续实施（阶段 2）落地；测试用例规格已随文档交付，
+实施时对照执行并把结果写回本目录。

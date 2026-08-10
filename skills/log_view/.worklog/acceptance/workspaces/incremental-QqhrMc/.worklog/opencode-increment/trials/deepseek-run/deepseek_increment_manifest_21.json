@@ -1,0 +1,12 @@
+{
+  "experiment": "deepseek-increment",
+  "trial": 21,
+  "model": "deepseek/deepseek-v4-flash",
+  "status": "completed",
+  "duration_s": 204,
+  "metrics": {
+    "iterations": 142,
+    "avg_latency_ms": 71,
+    "throughput_ops_s": 947
+  }
+}

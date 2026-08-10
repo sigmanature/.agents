@@ -1,0 +1,4 @@
+experiment_lib.sh 单测（D2 域，fake 环境）
+运行时间: 2026-08-09T22:38:04+08:00
+PASS=13 FAIL=0
+toollog 抽样: /tmp/exp_lib_test.LuX1vz/toollog/exp_lib.log

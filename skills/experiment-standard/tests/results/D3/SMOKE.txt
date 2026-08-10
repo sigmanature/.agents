@@ -1,0 +1,5 @@
+D3 SMOKE — 2026-08-09 22:38:05 +0800 
+test_newexp.sh:    pass=22 fail=0
+test_provenance.py: pass=8 fail=0
+TOTAL: pass=30 fail=0
+失败摘要: 无

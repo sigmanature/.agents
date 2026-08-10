@@ -1,0 +1,6 @@
+metric,value
+trial_iterations,11
+avg_latency_ms,133
+p99_latency_ms,255
+throughput_ops_s,877
+memory_mb,4272

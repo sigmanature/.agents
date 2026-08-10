@@ -1,0 +1,12 @@
+D7 冒烟：已产出 3 份文档
+- docs/DIAGNOSIS.md
+- docs/MAINTENANCE_LOG.md
+- SKILL.md
+
+单测：pass=0 fail=0（D7 无单测，按 §9 步骤 4）
+
+交付物存在性检查（文件均存在且非空）：
+- docs/DIAGNOSIS.md: PASS
+- docs/MAINTENANCE_LOG.md: PASS
+- SKILL.md: PASS
+合计：3/3 通过

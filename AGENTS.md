@@ -1,160 +1,243 @@
 # AGENTS.md
 
-## Parallelism Rule
+## 并行规则
 
-Do not treat every task as a subagent task.
-Use the cheapest safe parallelism lever:
+不要把每个任务都当作子代理任务。
+使用成本最低且安全的并行手段：
 1. `multi_tool_use.parallel`
-2. batched web/MCP calls
-3. `opencode_secure` MCP-backed worker tasks when isolation is actually useful
+2. 批量 Web/MCP 调用
+3. 仅当隔离确实有用时，使用由 `opencode_secure` MCP 支持的工作代理任务
 
-Use `dispatching-parallel-agents` as the canonical playbook:
+将 `dispatching-parallel-agents` 作为规范的操作手册：
 - `~/.agents/skills/dispatching-parallel-agents/SKILL.md`
 
-Governance judgment stays in the main thread.
-Do not delegate workflow reintegration to an external worker by default.
+治理判断留在主线程。
+默认不要将工作流重新整合委派给外部工作代理。
 
-## Externalization Default
+## 外部化默认策略
 
-For multi-step debugging, tooling, and artifact-heavy work, assume externalization is a default option, not an exceptional fallback.
+对于多步骤调试、工具工作和产物密集型工作，应将外部化视为默认选项，而不是例外情况下的后备手段。
 
-At the start of substantive execution, explicitly distinguish:
+在实质性执行开始时，必须明确区分：
 
-1. high-cognition tasks that must stay in the main thread
-2. bounded SOP tasks that should be externalized when practical
+1. 必须留在主线程的高认知任务
+2. 实际可行时应外部化的、有明确边界的标准操作流程（SOP）任务
 
-Main-thread work should retain:
+主线程工作应保留：
 
-- architecture and boundary decisions
-- hypothesis and matrix status changes
-- path-card updates
-- log strategy changes
-- root-cause reasoning
-- next-step prioritization
+- 架构与边界决策
+- 假设与矩阵状态变更
+- 路径卡更新
+- 日志策略变更
+- 根因推理
+- 下一步的优先级排定
 
-Bounded SOP work should prefer MCP-backed workers when inputs, outputs, and acceptance checks are clear.
+当输入、输出和验收检查明确时，有明确边界的 SOP 工作应优先采用由 MCP 支持的工作代理。
 
-Bounded externalized work should also include its own task-local verification step when practical.
-Do not treat basic smoke validation as main-thread work if the external worker can perform it deterministically and report the result as an artifact or task-record field.
+有明确边界的外部化工作在可行时也应包含其自身的任务局部验证步骤。
+如果外部工作代理能够确定性地执行基础冒烟验证，并将结果作为产物或任务记录字段报告，就不要将基础冒烟验证视为主线程工作。
 
-Good default externalization targets:
+适合作为默认外部化目标的工作：
 
-- index building
-- query execution
-- packet generation
-- artifact collection and preservation
-- smoke runs
-- other deterministic artifact-producing steps
+- 建立索引
+- 执行查询
+- 生成数据包
+- 收集并保存产物
+- 冒烟运行
+- 其他确定性的产物生成步骤
 
-Do not externalize open-ended bug analysis, hypothesis generation, or matrix judgment as if they were SOP tasks.
+不要像对待 SOP 任务那样，将开放式缺陷分析、假设生成或矩阵判断外部化。
 
-## Per-Task Self-Check Table
+## 每个任务的自检参数表
 
-When working on multi-step experiments with dynamic parameters (kernel knobs, launch flags, sysctl values, profile settings, manifest configs), do not rely on skill defaults or context memory alone. Skill defaults are static; per-task parameter combinations are dynamic and drift across sessions.
+在处理含有动态参数（内核开关、启动标志、`sysctl` 值、配置档设置、清单配置）的多步骤实验时，不要只依赖技能默认值或上下文记忆。技能默认值是静态的；每个任务的参数组合是动态的，并会随会话漂移。
 
-The AI MUST maintain a per-task self-check parameter table as a structured file on disk. This table is the authoritative record of "what switches are active in this run, which script owns verification, and whether verification passed."
+AI 必须在磁盘上以结构化文件维护一张按任务划分的自检参数表。该表是“本次运行启用了哪些开关、哪个脚本负责验证、以及验证是否通过”的权威记录。
 
-### Table Location
+### 表位置
 
-`<experiment-root>/.worklog/TASK_CHECKPOINT.md` or `<experiment-root>/CHECKPOINT.md`.
+`<experiment-root>/.worklog/TASK_CHECKPOINT.md` 或 `<experiment-root>/CHECKPOINT.md`。
 
-### Table Schema
+### 表结构
 
-| Column | Meaning |
+| 列 | 含义 |
 |---|---|
-| Parameter | Name of the knob (RESUME, `uffd_mfill_order2`, zram size, ...) |
-| Value | Current active value for this run |
-| Domain | Where this parameter lives (kernel cmdline, guest sysfs, CVD launch, manifest, ...) |
-| Self-Check | How to verify the value is actually active at runtime (exact command or log pattern) |
-| Owner Script | The script responsible for setting AND logging this parameter |
-| Status | `ok` / `missing_log` / `failed` / `unknown` |
+| 参数 | 开关的名称（RESUME、`uffd_mfill_order2`、zram 大小，……） |
+| 值 | 本次运行当前生效的值 |
+| 域 | 该参数所在的位置（内核命令行、客体系统 `sysfs`、CVD 启动、清单，……） |
+| 自检 | 如何在运行时验证该值确实生效（精确命令或日志模式） |
+| 责任脚本 | 负责设置**且**记录该参数的脚本 |
+| 状态 | `ok` / `missing_log` / `failed` / `unknown` |
 
-### Rules
+### 规则
 
-1. **Create on first session.** If the experiment has 3+ dynamic parameters that differ from skill defaults, create the table before any script execution.
+1. **在首个会话时创建。** 如果实验有 3 个或更多与技能默认值不同的动态参数，必须在执行任何脚本之前创建该表。
 
-2. **Read table before operating.** AI MUST read the table before launching, installing, building, or running tests. The table overrides skill defaults and memory. Do not rely on "the skill says RESUME=true" — read the table.
+2. **操作之前阅读该表。** AI 在启动、安装、构建或运行测试前必须读取该表。该表覆盖技能默认值和上下文记忆。不要依赖“技能说 `RESUME=true`”——请读取该表。
 
-3. **Table guides script implementation.** Status `missing_log` means the owner script does not yet log or self-check that parameter. This is the actionable signal: add self-check logging to that script, then mark status `ok`. Every row with `missing_log` is a coding task.
+3. **该表指导脚本实现。** 状态 `missing_log` 表示责任脚本尚未记录或自检该参数。这是可执行的信号：向该脚本添加自检日志，然后将状态标记为 `ok`。每一行状态为 `missing_log` 的记录都是一项编码任务。
 
-4. **Dynamic growth.** When a new parameter is discovered mid-experiment, add a row immediately with status `unknown` or `missing_log`. Do not wait for a natural break.
+4. **动态扩展。** 在实验中途发现新参数时，立即新增一行，状态为 `unknown` 或 `missing_log`。不要等到自然中断点。
 
-5. **Survives context compression.** Because the table is a structured file on disk, a new AI session or compressed context can recover the full parameter state by reading the table. No parameter should exist only in the AI's context memory.
+5. **可跨越上下文压缩保留。** 由于该表是磁盘上的结构化文件，新的 AI 会话或经过压缩的上下文都可以通过读取该表恢复完整的参数状态。任何参数都不得只存在于 AI 的上下文记忆中。
 
-6. **Owner script builds the mapping.** Every parameter must have exactly one owner script. If no script exists yet, the status is `unknown` and the next action is to write or designate the owner script.
+6. **责任脚本建立映射。** 每个参数必须且只能有一个责任脚本。如果尚不存在脚本，状态为 `unknown`，下一步是编写或指定该责任脚本。
 
-7. **Audit at task end.** When the experiment concludes, the table serves as the audit record — which parameters were active, verified by which scripts, and any unresolved `missing_log` or `failed` items.
+7. **在任务结束时审计。** 实验结束时，该表作为审计记录，记录哪些参数生效、由哪些脚本验证，以及任何未解决的 `missing_log` 或 `failed` 项。
 
-### Example
+### 示例
 
 ```markdown
-| Parameter | Value | Domain | Self-Check | Owner Script | Status |
+| 参数 | 值 | 域 | 自检 | 责任脚本 | 状态 |
 |---|---|---|---|---|---|
-| RESUME | true | CVD launch | launch.log 无 overlay wipe 行 | cvd_launch_with_adb_proxy.sh | ok |
-| uffd_mfill_order2 | 1 (B) / 0 (A) | kernel cmdline | /proc/cmdline grep | cvd_launch wrapper | ok |
-| MEMORY_MB | 8192 | CVD launch | guest MemTotal ≈ 8.1 GB | cvd_launch_with_adb_proxy.sh | ok |
-| zram size | 8G | guest sysfs | cat /sys/block/zram0/disksize | prepare_cell_device.sh | missing_log |
-| zram comp | lzo-rle | guest sysfs | cat /sys/block/zram0/comp_algorithm | prepare_cell_device.sh | missing_log |
-| kswapd_order2_threshold | 2048 | guest sysfs | cat /sys/module/kernel/parameters/kswapd_order2_threshold | kswapd_grid_search_b16k.sh | missing_log |
-| burst_size | 4 | manifest | run_manifest.json burst_size field | memstress runner | ok |
+| RESUME | true | CVD 启动 | launch.log 中无 overlay wipe 行 | cvd_launch_with_adb_proxy.sh | ok |
+| uffd_mfill_order2 | 1（B）/ 0（A） | 内核命令行 | `/proc/cmdline` 的 `grep` | CVD 启动包装脚本 | ok |
+| MEMORY_MB | 8192 | CVD 启动 | 客体系统 MemTotal 约为 8.1 GB | cvd_launch_with_adb_proxy.sh | ok |
+| zram 大小 | 8G | 客体系统 `sysfs` | `cat /sys/block/zram0/disksize` | prepare_cell_device.sh | missing_log |
+| zram 压缩算法 | lzo-rle | 客体系统 `sysfs` | `cat /sys/block/zram0/comp_algorithm` | prepare_cell_device.sh | missing_log |
+| kswapd_order2_threshold | 2048 | 客体系统 `sysfs` | `cat /sys/module/kernel/parameters/kswapd_order2_threshold` | kswapd_grid_search_b16k.sh | missing_log |
+| burst_size | 4 | 清单 | `run_manifest.json` 的 `burst_size` 字段 | memstress 运行器 | ok |
 ```
 
-## Lightweight Acceptance Default
+## 轻量验收默认方式
 
-For bounded externalized tasks, default acceptance must be lightweight.
+对于有明确边界的外部化任务，默认验收必须是轻量的。
 
-Default acceptance path:
+默认验收路径：
 
-1. inspect the worker's self-verification artifact or verification section first
-2. inspect the declared artifacts
-3. inspect the task record or compact summary
-4. check the stated acceptance conditions
+1. 首先检查工作代理的自验证产物或验证章节
+2. 检查已声明的产物
+3. 检查任务记录或紧凑摘要
+4. 检查所声明的验收条件
 
-Do **not** re-run or re-read the full task by default if:
+在下列条件都满足时，默认**不要**重新运行或重新阅读完整任务：
 
-- the worker already ran bounded self-verification
-- the artifacts exist
-- the record is structurally valid
-- the acceptance contract is satisfied
+- 工作代理已运行边界明确的自验证
+- 产物存在
+- 记录在结构上有效
+- 验收契约已满足
 
-Escalate to deep acceptance only when:
+仅在下列情况升级为深度验收：
 
-- expected artifacts are missing
-- acceptance checks fail
-- the output contradicts current reasoning
-- the worker exceeded its bounded scope
+- 预期产物缺失
+- 验收检查失败
+- 输出与当前推理相矛盾
+- 工作代理超出了其明确边界
 
-Do not let acceptance become a second copy of the original task unless there is concrete reason.
+除非有具体理由，不要让验收变成原始任务的第二次完整复制。
 
-## Parallel Work Contract
+## 并行工作契约
 
-Prefer `multi_tool_use.parallel` for independent read-only discovery or verification.
-Parallelize `search`; serialize `decide`, `edit`, and governance judgment.
+对于相互独立的只读发现或验证，优先使用 `multi_tool_use.parallel`。
+将 `search` 并行化；将 `decide`、`edit` 和治理判断串行化。
 
-Before each parallel batch, state:
-- purpose
-- domains
-- why it is safe to parallelize
-- expected next serial step
+每个并行批次之前，说明：
+- 目的
+- 涉及的领域
+- 为什么可以安全地并行化
+- 预期的下一步串行操作
 
-After each parallel batch, state:
-- findings by domain
-- chosen serial action
-- governance impact
-- workflow changed: yes / no
+每个并行批次之后，说明：
+- 按领域归纳的发现
+- 选定的串行操作
+- 对治理的影响
+- 工作流是否变更：是 / 否
 
-Do not parallelize:
+不要并行化：
 - `apply_patch`
-- commands that write the same files or directories
-- commands that share logs, ports, devices, or temp paths
-- commands whose outputs depend on each other
+- 写入相同文件或目录的命令
+- 共享日志、端口、设备或临时路径的命令
+- 输出彼此依赖的命令
 
-## Long time run scripts writing rules
-| Rule | Requirement |
+## 长时间运行脚本的编写规则
+| 规则 | 要求 |
 |---|---|
-| Fail-safe control | Do **not** use `set -e` in the main long-run script. Use `set -u -o pipefail`, and check critical return codes explicitly. |
-| Single instance | Use `flock` or an equivalent lock. On start, detect an existing live run and **fail or stop it first**. Never stack runs. |
-| Exact process control | Record and manage **PID/PGID**. Use them for `start/stop/status/restart`. Do **not** rely on `pkill -f` / `pgrep -f` as the primary control method. |
-| Signal-safe cleanup | Install `trap` for `INT TERM HUP EXIT`. Cleanup must be **idempotent**: send `TERM`, wait with timeout, then `KILL` if needed, and remove lock/pid/state files. |
-| Real startup check | "Process started" is **not** "service ready". Require a **readiness check with timeout** before declaring success. |
-| Durable state | Persist logs, exit code, start time, and stop reason to disk. `status` must use **PID/PGID + state/heartbeat**, not fragile text matching. |
+| 失效安全控制 | 主长时间运行脚本中**不得**使用 `set -e`。使用 `set -u -o pipefail`，并显式检查关键返回码。 |
+| 后台启动与精确进程控制 | 通过 `setsid ... &` 启动主长时间运行脚本，使其进入独立 session / PGID 并彻底在后台运行；启动时把标准输入重定向到 `/dev/null`，把标准输出和标准错误重定向到稳定的主日志。记录并管理 **PID/PGID**，使用它们执行 `start/stop/status/restart`。**不要**将 `pkill -f` / `pgrep -f` 作为主要控制手段。 |
+| 启动输出与日志路径清单 | 后台启动前，在本次运行目录创建 `log_paths.json`（日志路径配置文件）。文件必须含有 `run_dir` 和 `logs` 对象；`logs` 用可读名称映射**全部**日志的绝对路径，至少含接收主进程 stdout / stderr 的 `driver` 日志。新增日志前先更新该文件。启动命令返回前，必须把 `run_dir`、`log_paths.json` 路径及其中每一条日志路径逐行输出到命令窗口，并输出可直接执行的 `tail -F <driver 日志路径>` 观察命令。 |
+| 信号安全清理 | 为 `INT TERM HUP EXIT` 安装 `trap`。清理必须**幂等**：发送 `TERM`，带超时等待；必要时发送 `KILL`，然后移除 PID 文件和临时运行状态；最终退出码和停止原因仍保留在结果目录。 |
+| 真实启动检查 | “进程已启动”**不等于**“服务已就绪”。宣布成功前，必须进行带超时的**就绪检查**。 |
+| 持久状态 | 将日志、退出码、启动时间和停止原因持久化到磁盘。`status` 必须使用 **PID/PGID + 状态 / 心跳**，不能依赖脆弱的文本匹配。 |
+
+---
+
+## 用户体验优先的方案设计
+
+当用户要求设计、改造或解释面向终端用户的流程、功能、Hook、脚本、文档、数据结构或自动化时，必须把以下规则作为默认约束。
+
+### 1. 先讲用户最终体验，再讲实现
+
+1. 先用用户能理解的语言描述：用户发出什么请求、看到什么结果、需要做什么、什么事情由系统自动完成。
+2. 再自顶向下拆解：最终体验 → 用户操作 → 系统行为 → 所需数据 → 字段或文件格式 → 实现细节。
+3. 不得以脚本、事件、配置、模型、数据库或其他实现机制作为方案的开头，除非用户先问的就是该机制。
+4. 每一层设计都必须明确说明它如何直接满足上一层的用户体验；无法说明的内容默认不加入。
+
+### 2. 用户提出的范围是默认上限
+
+1. 先区分：用户明确要求、从用户目标可直接推导的必要条件、仅仅是未来可能需要的想法。
+2. 方案只能覆盖前两类；不得为“未来可能的用户需求”加入新的交互、字段、状态、文件、流程或架构。
+3. 只有安全性、数据完整性、权限边界、不可逆损失防护或可靠交付所必需的额外内容可以超出用户原话；必须单独说明其必要性、代价和不加入时的风险。
+4. 不得把“我建议”伪装成“用户需要”。建议必须标明是可选项，并说明用户可以不选时系统如何仍然工作。
+
+### 3. 面对模糊需求时，先抽取目标与可行边界
+
+1. 用户的第一轮描述可以模糊、不完整或包含无法完全自动化的期待；不能要求用户先把系统设计好。
+2. 在提出方案前，先在主线程推导并简洁说明：用户真正想得到的结果、允许的使用成本、需要避免的麻烦，以及无法完美自动化的部分。
+3. 对不可能或不可靠的“全自动”要求，必须说明原因，并提出仍然好用、成本更低的折中方案；优先选择用户能理解、能控制、能验收的“甜点方案”。
+4. 保持质询：发现用户目标与所提机制不匹配、会造成误导、会制造多余工作或无法可靠实现时，指出问题并给出更贴近目标的替代方式。
+
+### 4. 所有名称和数据设计必须可解释
+
+1. 第一次使用英文词、缩写、技术名词、文件名或状态名时，必须立即用中文解释它是什么、为什么需要它；不要假设用户认识这些词。
+2. 设计表、字段、状态、文件或数据结构时，逐项说明：
+   - 它保存或表示什么；
+   - 用户在哪个交互中受益；
+   - 为什么没有它就无法满足该需求，或为什么它是安全性所必需；
+   - 何时不需要它，是否可以删除。
+3. 不得为通用性、未来扩展或实现方便而增加用户无法理解、无法感知价值的字段、状态机或中间文件。
+4. 用户没有要求机器可读配置时，优先使用用户可阅读、可修改的格式；若机器可读格式不可避免，必须同时提供直观解释和最小编辑方式。
+
+### 5. 报告、总结和自检的特殊规则
+
+1. 当用户的请求已进入报告、总结或交接文档流程时，默认生成 Word 文档（`.docx`），以便导入飞书文档；普通未触发的请求不得生成文件。用户明确要求“仅聊天内容”或“不要文件”时，才不生成 Word 文档。
+2. 不把全局自检清单强加给每份报告。先根据任务内容选择适用检查项，并对不适用项说明原因；只对适用项做验收。
+3. 自动检查必须与用户可见的结果对应，例如：比较数据需要差值和增长率、比例分布才需要前 3 项合计、需要突出数据时才使用醒目格式。
+4. 自动检查只能声称它实际验证过的结构、算术、文件或格式；不能把内容真实性、因果判断或人工可读性伪装成已自动证明。
+5. 若报告需要额外的任务记录或检查结果，名称、位置、内容和保留原因都必须从用户的交付体验解释；不为内部实现方便创建用户无从理解的文件。
+
+### 6. 输出前自检
+
+在给出设计、计划或实施结果前，检查：
+
+- [ ] 是否先从用户最终会经历的交互开始，而不是从实现术语开始？
+- [ ] 是否严格区分用户要求、必要推导和可选建议？
+- [ ] 是否删除了只为未来可能性服务的设计？
+- [ ] 是否为每个名称、字段、表、文件和状态给出了中文解释及用户价值？
+- [ ] 是否诚实说明自动化的边界，并给出可用的折中方案？
+- [ ] 是否让用户能理解、控制并验收最终结果？
+
+## 每个工作记录目录的架构说明
+
+每个 `.worklog` 目录必须包含并持续维护 `ARCHITECT.md`（项目架构说明）。它记录“用户要得到什么”如何映射为当前项目的文件组织和实现边界，不能被动态参数表替代。
+
+### 创建和阅读规则
+
+1. 创建新的 `.worklog` 时，立即创建 `ARCHITECT.md`；开始多步骤设计、实现、调试或改造前，先阅读它。
+2. `TASK_CHECKPOINT.md` 记录动态运行参数和自检状态；`ARCHITECT.md` 记录用户需求、最终交互体验、架构决策和文件映射。两者不得重复同一份内容。
+3. 当用户目标、用户可见交互、文件职责、核心数据、实现边界或关键取舍发生变化时，必须在同一轮工作中更新 `ARCHITECT.md`。
+4. 该文件只保留当前任务所需的最小信息；不得加入仅为未来可能需求准备的架构设想。
+
+### 必须包含的内容
+
+1. **最小用户需求集合**：用户明确要求的结果、允许的默认行为、明确不希望出现的交互，以及不可违背的交付条件。
+2. **最终交互体验**：从用户输入到用户看到或拿到的结果，按顺序说明系统自动做什么；先写体验，后写机制。
+3. **需求到架构的映射**：用表格逐项说明每个用户需求对应哪个已有或计划文件、该文件负责什么、为什么它对用户体验必需。
+4. **最小数据与状态**：每个字段、临时记录或输出文件都必须说明保存什么、服务哪个用户交互、为什么必需、何时删除或不创建。
+5. **可行性边界与取舍**：明确哪些检查可以机械验证，哪些只能谨慎表达或交由人工判断；说明选择的折中方案为何仍能满足用户目标。
+6. **当前状态**：已存在的文件、计划新增的最少文件、尚未实现的内容，以及下一步。
+
+### 写作要求
+
+1. 首次出现英文、缩写、文件名或技术词时，立即给出中文解释及其用户价值。
+2. 不得把抽象架构图、字段或状态当作结论；每项都要从用户最终体验向下解释。
+3. 用户能直接修改或查看的文件优先使用可读的 Markdown；仅内部临时记录必须自动清理，除非保留是审计或安全性所必需。

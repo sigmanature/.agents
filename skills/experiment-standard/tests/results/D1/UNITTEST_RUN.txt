@@ -1,0 +1,34 @@
+test_expand_empty_rounds (test_params_lib.TestExpand.test_expand_empty_rounds) ... ok
+test_expand_merge (test_params_lib.TestExpand.test_expand_merge) ... ok
+test_expand_override_adds_new_key (test_params_lib.TestExpand.test_expand_override_adds_new_key) ... ok
+test_differs_on_change (test_params_lib.TestFingerprint.test_differs_on_change) ... ok
+test_stable_across_insertion_order (test_params_lib.TestFingerprint.test_stable_across_insertion_order) ... ok
+test_roundtrip (test_params_lib.TestManifest.test_roundtrip) ... ok
+test_roundtrip_via_expand (test_params_lib.TestManifest.test_roundtrip_via_expand) ... ok
+test_parse_bad_column_count (test_params_lib.TestParse.test_parse_bad_column_count) ... ok
+test_parse_bad_override_json (test_params_lib.TestParse.test_parse_bad_override_json) ... ok
+test_parse_empty_param_name (test_params_lib.TestParse.test_parse_empty_param_name) ... ok
+test_parse_kv_override_fallback (test_params_lib.TestParse.test_parse_kv_override_fallback) ... ok
+test_parse_missing_file (test_params_lib.TestParse.test_parse_missing_file) ... ok
+test_parse_missing_param_table (test_params_lib.TestParse.test_parse_missing_param_table) ... ok
+test_parse_no_rounds (test_params_lib.TestParse.test_parse_no_rounds) ... ok
+test_parse_normal (test_params_lib.TestParse.test_parse_normal) ... ok
+test_set_toollog_path_used (test_params_lib.TestToollog.test_set_toollog_path_used) ... ok
+test_missing_param_in_config (test_params_lib.TestVerifyRuntime.test_missing_param_in_config) ... ok
+test_mock_runner (test_params_lib.TestVerifyRuntime.test_mock_runner) ... ok
+test_runner_exception (test_params_lib.TestVerifyRuntime.test_runner_exception) ... ok
+test_missing_params_md (test_check_layout.TestCheckTopic.test_missing_params_md) ... ok
+test_missing_topic_dir (test_check_layout.TestCheckTopic.test_missing_topic_dir) ... ok
+test_nested_docx (test_check_layout.TestCheckTopic.test_nested_docx) ... ok
+test_round_missing_manifest (test_check_layout.TestCheckTopic.test_round_missing_manifest) ... ok
+test_stray_dir_at_topic_top (test_check_layout.TestCheckTopic.test_stray_dir_at_topic_top) ... ok
+test_valid_topic (test_check_layout.TestCheckTopic.test_valid_topic) ... ok
+test_worklog_root_loose_files (test_check_layout.TestCheckTopic.test_worklog_root_loose_files) ... ok
+test_cli_invalid_topic_exit1 (test_check_layout.TestCli.test_cli_invalid_topic_exit1) ... ok
+test_cli_missing_topic_arg_exit2 (test_check_layout.TestCli.test_cli_missing_topic_arg_exit2) ... ok
+test_cli_valid_topic_exit0 (test_check_layout.TestCli.test_cli_valid_topic_exit0) ... ok
+
+----------------------------------------------------------------------
+Ran 29 tests in 0.188s
+
+OK
