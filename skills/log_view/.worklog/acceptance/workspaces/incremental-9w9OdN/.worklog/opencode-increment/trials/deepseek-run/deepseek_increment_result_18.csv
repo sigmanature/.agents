@@ -1,0 +1,6 @@
+metric,value
+iteration,18
+throughput_ops,1666
+latency_ms,102
+memory_mb,3200
+error_rate,3

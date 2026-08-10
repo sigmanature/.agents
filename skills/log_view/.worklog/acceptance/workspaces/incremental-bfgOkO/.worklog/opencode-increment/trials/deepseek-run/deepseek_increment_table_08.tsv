@@ -1,0 +1,6 @@
+metric	value
+runtime_seconds	49
+memory_mb	896
+thrpt_mb_per_s	1100
+faults_total	6020
+success_rate	94.08

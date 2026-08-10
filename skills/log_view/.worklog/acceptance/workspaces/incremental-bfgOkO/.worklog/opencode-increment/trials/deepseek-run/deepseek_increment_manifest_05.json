@@ -1,0 +1,11 @@
+{
+  "experiment": "increment-trial-05",
+  "model": "Internal-DS/deepseek/deepseek-v4-flash",
+  "status": "completed",
+  "metrics": {
+    "runtime_seconds": 34,
+    "memory_mb": 720,
+    "thrpt_mb_per_s": 1250
+  },
+  "started_at": "2026-08-09T00:00:05Z"
+}

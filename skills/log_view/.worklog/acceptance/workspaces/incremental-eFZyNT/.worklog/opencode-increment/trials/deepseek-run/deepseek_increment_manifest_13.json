@@ -1,0 +1,11 @@
+{
+  "experiment": "deepseek_increment",
+  "increment": 13,
+  "model": "deepseek/deepseek-v4-flash",
+  "rounds": 26,
+  "status": "ok",
+  "tags": [
+    "incremental",
+    "trial"
+  ]
+}

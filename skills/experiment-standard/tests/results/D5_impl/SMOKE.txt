@@ -1,0 +1,74 @@
+D5 实施冒烟记录（C9/C10/C11 落地）
+==================================
+
+时间：2026-08-09
+域：D5 实施（log_view 树视图真实改动）
+实施人：子 agent（build 任务，已真实修改代码）
+
+一、改动文件（仅限许可范围 4 个文件）
+--------------------------------------
+1. ~/.agents/skills/log_view/registry_classify.py   （C10 + C11）
+   - extract_experiment_path：rounds/trials 双段识别（rounds 优先），payload 新增 "round" 字段与 trial 双写；
+   - experiment_owner_directory：认 rounds（seg 变量取代 trial_index）；
+   - guess_category："/rounds/" 与 "/trials/" 同等判定 experiment；
+   - CATEGORIES 增 fail_receipt/provenance（experiment 之后）；
+   - CAT_LABELS 增 "Fail Receipt"/"Provenance"；
+   - _CATEGORY_RULES 在 ("summary",...) 之前插入 ("fail_summary","fail_receipt") 与 ("provenance","provenance")。
+2. ~/.agents/skills/log_view/registry_dashboard.py  （C9 + C11）
+   - CSS：.badge-fail_receipt（红）/ .badge-provenance（蓝金）追加在 badge-other 前；
+   - JS：新增 buildExperimentTree（主题→轮次→cells 分层聚合，含排序）、
+     renderTreeNodes（递归渲染 + sessionStorage 折叠状态 + 子树文件计数 + 徽章钩子）、
+     experimentHTML 改为递归入口（other 区行为不变）。
+3. ~/.agents/skills/log_view/tests/test_classifier.py（+10 用例，不删现有）
+   - C10：extract_rounds_directory / legacy_trials_still_recognized / rounds_with_cells /
+     owner_directory_rounds / guess_category_rounds / rounds_and_trials_both_present /
+     owner_directory_legacy_trials_unchanged；
+   - C11：fail_summary_category / provenance_category / normal_summary_unaffected。
+4. ~/.agents/skills/log_view/tests/ui/tree.spec.js    （新建，6 用例）
+   - C9-1 三层嵌套 / C9-2 四层嵌套无扁平泄漏 / C9-3 增量刷新展开状态保持 /
+     C9-4 旧 trials 兼容渲染 / C11-1 轮次徽章（⚠ FAIL + 📜，baseline 无徽章）/ C11-2 平铺徽章回归。
+
+未触碰：registry_server.py（D6 域）、其它任何文件。
+
+二、测试结果
+------------
+Python 单测（log_view 根目录）：
+- tests.test_classifier：14/14 PASS（旧 4 例零改动通过 + 新增 10 例）
+- tests.test_server：4/4 PASS（基线 2 个 watcher/inotify 环境失败本次环境未复现，无新增失败）
+- tests.test_cli + test_registry_store + test_watcher：16/16 PASS（全量 30/30 OK）
+
+Playwright UI（tests/ui，PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=~/.cache/ms-playwright/chromium-1228/chrome-linux64/chrome）：
+- tree.spec.js：6/6 PASS（连续 3 轮全绿验证）
+- incremental.spec.js、recent.spec.js：2/2 PASS（零改动）
+- visual.spec.js：1 FAIL（line 31，预期变更，见下）
+
+C9-3 稳定性说明：本环境 inotify watch 配额耗尽（inotify_add_watch 返回 errno=28 ENOSPC，
+与任务注明的 watcher/inotify 环境问题同源），新增文件只能被 watcher 约 30s 一次的兜底全量扫描发现；
+C9-3 的等待超时已放宽到 45s 覆盖该窗口，三连跑均通过（一次靠 inotify 事件 3s，两次靠兜底扫描 ~31s）。
+
+visual.spec.js 失败说明（预期行为变更，非实现缺陷）：
+- D5_test_spec §3.3 已预告 visual.spec.js 需按新树深度更新断言；
+- 现失败点：`.tree-node.first().locator('.tree-toggle')` 在旧单层树上只有一个 toggle，
+  新递归树第一个主题节点下含轮次子节点，descendant 定位解析出 2 个 toggle → strict mode violation；
+- 约束禁止修改 visual.spec.js，故如实记录，等待 D5 规格方更新该断言。
+
+三、视觉确认（internal-vision 识图，3 张截图存本目录）
+------------------------------------------------
+1. tree-expanded-two-level.png：确认三层嵌套（workspace/mthp-cow → baseline → console.log、results.csv），
+   逐级缩进明显，▶ 展开符 + 绿色标签正常，revision 8/条目 8/分类 3 与预期一致。
+2. tree-expanded-four-level.png：确认四层嵌套（mthp-cow → aggressive → A → driver.log/results.csv），
+   每层缩进逐级加深；baseline 折叠状态下文件不可见（折叠生效）。
+3. tree-badges-fail-provenance.png：确认 aggressive 轮次节点上同时出现
+   ⚠ FAIL（红底红字红框）与 📜（蓝底金卷轴）徽章；颜色与 CSS 规格一致，其它轮次无徽章。
+
+视觉结论：多级缩进真实生效、徽章可见且颜色正确、折叠/展开状态符合预期。
+
+四、边界合规
+------------
+- 改动文件 = 任务许可的 2 个源文件 + test_classifier.py + 新建 tree.spec.js；
+- 测试产物/截图写入 experiment-standard/tests/results/D5_impl/（本目录）；
+- 未改动 registry_server.py、registry_time.py、registry_store.py、helpers.js 等任何域外文件；
+- 未越界。
+
+冒烟计数：单测 30/30 PASS（含 classifier 14）；UI tree.spec 6/6 PASS（三连跑全绿）；
+回归 2/2 PASS（incremental/recent）；visual.spec 1 处预期变更待规格方更新断言。

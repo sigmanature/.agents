@@ -1,0 +1,13 @@
+{
+  "generator": "deepseek",
+  "model": "Internal-DS/deepseek/deepseek-v4-flash",
+  "file_count": 121,
+  "distribution": {
+    "deepseek_increment_result_*.csv": 30,
+    "deepseek_increment_table_*.tsv": 30,
+    "deepseek_increment_summary_*.md": 25,
+    "deepseek_increment_manifest_*.json": 25,
+    "deepseek_increment_log_*.log": 10,
+    "deepseek_generation_manifest.json": 1
+  }
+}

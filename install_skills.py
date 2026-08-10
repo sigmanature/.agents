@@ -32,6 +32,7 @@ PROJECT_VENDOR_DIRS = [
     ".cursor",      # Cursor（repo 内）
     ".windsurf",    # Windsurf（workspace/repo 内）
     ".codex",       # Codex CLI（project override）
+    ".kiro",        # Kiro CLI（workspace）
     ".openhands",   # OpenHands（repo 内）
     ".roo",         # Roo Code（project-local）
 ]
@@ -39,6 +40,7 @@ PROJECT_VENDOR_DIRS = [
 USER_VENDOR_DIRS = [
     ".claude",      # Claude Code（user scope）
     ".codex",       # Codex CLI（user defaults）
+    ".kiro",        # Kiro CLI（user scope）
     ".roo",         # Roo Code（global）
     ".cline",       # 可选：如果你把 Cline CLI 配置放这里
     ".tabby",       # 可选
@@ -72,8 +74,85 @@ def has_glob_chars(s: str) -> bool:
     return any(ch in s for ch in ["*", "?", "["])
 
 
+def skill_manifest_path(skill_dir: Path) -> Path | None:
+    for name in ("SKILL.md", "skill.md"):
+        manifest = skill_dir / name
+        if manifest.is_file():
+            return manifest
+    return None
+
+
 def has_skill_marker(skill_dir: Path) -> bool:
-    return (skill_dir / "SKILL.md").is_file() or (skill_dir / "skill.md").is_file()
+    return skill_manifest_path(skill_dir) is not None
+
+
+def parse_skill_frontmatter(skill_dir: Path) -> tuple[Path, dict[str, str]]:
+    manifest = skill_manifest_path(skill_dir)
+    if manifest is None:
+        raise FileNotFoundError(f"{skill_dir} 顶层未找到 SKILL.md（或 skill.md）")
+
+    try:
+        lines = manifest.read_text(encoding="utf-8").splitlines()
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{manifest} 不是 UTF-8 文本") from exc
+
+    if not lines or lines[0].strip() != "---":
+        raise ValueError(f"{manifest} 缺少 YAML frontmatter 起始标记 ---")
+
+    try:
+        end = next(index for index, line in enumerate(lines[1:], start=1) if line.strip() == "---")
+    except StopIteration as exc:
+        raise ValueError(f"{manifest} 的 YAML frontmatter 没有结束标记 ---") from exc
+
+    fields: dict[str, str] = {}
+    for line in lines[1:end]:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or ":" not in stripped:
+            continue
+        key, value = stripped.split(":", 1)
+        key = key.strip()
+        if key in {"name", "description"}:
+            fields[key] = value.strip().strip("'\"")
+
+    for field in ("name", "description"):
+        if not fields.get(field):
+            raise ValueError(f"{manifest} 的 frontmatter 缺少非空字段 {field}")
+
+    return manifest, fields
+
+
+def normalize_skill_manifest(skill_dir: Path) -> Path:
+    manifest = skill_dir / "SKILL.md"
+    legacy_manifest = skill_dir / "skill.md"
+    if not manifest.is_file() and legacy_manifest.is_file():
+        shutil.copy2(legacy_manifest, manifest)
+        print(f"[INFO] 已为 Kiro 生成标准清单：{manifest}")
+    return manifest
+
+
+def kiro_cli_path() -> str | None:
+    return shutil.which("kiro-cli")
+
+
+def add_vendor_dir(vendor_dirs: list[Path], path: Path) -> None:
+    resolved = path.resolve()
+    if resolved not in vendor_dirs:
+        vendor_dirs.append(resolved)
+
+
+def ensure_kiro_vendor_dir(vendor_dirs: list[Path], root: Path, create: bool) -> None:
+    kiro_root = root / ".kiro"
+    if kiro_root.is_dir():
+        add_vendor_dir(vendor_dirs, kiro_root)
+        return
+    if not create or kiro_cli_path() is None:
+        return
+    try:
+        kiro_root.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print(f"[WARN] 无法创建 Kiro 目录 {kiro_root}：{exc}", file=sys.stderr)
+        return
+    add_vendor_dir(vendor_dirs, kiro_root)
 
 
 def discover_skill_collection(base: Path) -> list[Path]:
@@ -150,13 +229,16 @@ def validate_skill_dir(skill_dir: Path) -> None:
     if not skill_dir.is_dir():
         raise ValueError(f"源路径不是目录：{skill_dir}")
 
-    if has_skill_marker(skill_dir):
-        if not (skill_dir / "SKILL.md").is_file():
-            # 兼容，但给个提示
-            print(f"[WARN] {skill_dir} 顶层没有 SKILL.md，但存在 skill.md（已兼容通过）")
-        return
+    if not has_skill_marker(skill_dir):
+        raise FileNotFoundError(f"校验失败：{skill_dir} 顶层未找到 SKILL.md（或 skill.md）")
 
-    raise FileNotFoundError(f"校验失败：{skill_dir} 顶层未找到 SKILL.md（或 skill.md）")
+    manifest, fields = parse_skill_frontmatter(skill_dir)
+    if manifest.name != "SKILL.md":
+        print(f"[WARN] {manifest} 将在安装目录补齐为 SKILL.md")
+    if fields["name"] != skill_dir.name:
+        raise ValueError(
+            f"{manifest} 的 name={fields['name']!r} 与目录名 {skill_dir.name!r} 不一致"
+        )
 
 
 def move_skill_dir(src: Path, dest_root: Path, force: bool) -> Path:
@@ -244,6 +326,17 @@ def find_project_vendor_dirs(root: Path, names: set[str], max_depth: int) -> lis
     return sorted(found)
 
 
+def find_user_vendor_dirs(names: set[str], create_kiro: bool) -> list[Path]:
+    vendor_dirs: list[Path] = []
+    home = Path.home()
+    for name in sorted(names):
+        vendor_dir = home / name
+        if vendor_dir.is_dir():
+            add_vendor_dir(vendor_dirs, vendor_dir)
+    ensure_kiro_vendor_dir(vendor_dirs, home, create=create_kiro)
+    return sorted(vendor_dirs)
+
+
 def uninstall_skill(skill_name: str, vendor_dirs: list[Path], agent_root: Path) -> None:
     # 删除技能文件和链接
     skill_dir = agent_root / skill_name
@@ -290,14 +383,10 @@ def main() -> int:
         scan_root = Path.cwd()
         vendor_names = set(PROJECT_VENDOR_DIRS)
         vendor_dirs = find_project_vendor_dirs(scan_root, vendor_names, max_depth=args.max_depth)
+        ensure_kiro_vendor_dir(vendor_dirs, scan_root, create=not args.uninstall)
     else:
-        scan_root = Path.home()
         vendor_names = set(USER_VENDOR_DIRS)
-        vendor_dirs = []
-        for n in sorted(vendor_names):
-            p = (scan_root / n)
-            if p.is_dir():
-                vendor_dirs.append(p.resolve())
+        vendor_dirs = find_user_vendor_dirs(vendor_names, create_kiro=not args.uninstall)
 
     agent_root = Path.home() / ".agents" / "skills"
     agent_root.mkdir(parents=True, exist_ok=True)
@@ -326,6 +415,7 @@ def main() -> int:
         # ✅ 安装（移动到 ~/.agents/skills/<skill_name>）
         try:
             installed_skill = move_skill_dir(src, agent_root, force=args.force)
+            normalize_skill_manifest(installed_skill)
         except Exception as e:
             fail_count += 1
             print(f"\n[ERROR] 移动 skill 失败（{src}）：{e}", file=sys.stderr)

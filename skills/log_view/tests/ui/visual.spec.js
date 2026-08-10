@@ -28,7 +28,7 @@ test('existing dashboard interactions remain visually compact and type-focused',
     await page.locator('#view-mode').selectOption('experiment');
     await expect(page.locator('.tree-root')).toContainText('demo');
     const experiment = page.locator('.tree-node').first();
-    await experiment.locator('.tree-toggle').click();
+    await experiment.locator('.tree-toggle').first().click();
     await expect(experiment).toHaveClass(/open/);
     await writeFile(workspace, '.worklog/demo/trials/r1/after_tree_expand.json', '{"status":"late"}\n');
     await waitFor(async () => {

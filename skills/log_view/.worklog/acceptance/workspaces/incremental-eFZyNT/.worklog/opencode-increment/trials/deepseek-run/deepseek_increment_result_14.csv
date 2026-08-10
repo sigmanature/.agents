@@ -1,0 +1,5 @@
+metric,value
+increment_cycles,14
+throughput_iops,1014
+latency_us,64
+error_rate,4

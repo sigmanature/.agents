@@ -20,14 +20,15 @@ from registry_time import iso_from_ns, stat_birth_time_ns
 CATEGORIES = [
     "logcat", "kernel_log", "cvd_boot", "qemu_launch", "worklog",
     "script_log", "build_log", "event_layer", "xfstests", "fio_bench",
-    "experiment", "system", "other",
+    "experiment", "fail_receipt", "provenance", "system", "other",
 ]
 
 CAT_LABELS = {
     "logcat": "Logcat", "kernel_log": "Kernel Log", "cvd_boot": "CVD Boot",
     "qemu_launch": "QEMU Launch", "worklog": "Worklog", "script_log": "Script Log",
     "build_log": "Build Log", "event_layer": "Event Layer", "xfstests": "xfstests",
-    "fio_bench": "FIO Bench", "experiment": "Experiment", "system": "System",
+    "fio_bench": "FIO Bench", "experiment": "Experiment", "fail_receipt": "Fail Receipt",
+    "provenance": "Provenance", "system": "System",
     "other": "Other",
 }
 
@@ -37,7 +38,8 @@ _CATEGORY_RULES = [
     ("ftrace_mm", "kernel_log"), ("kernel", "kernel_log"), ("make.log", "build_log"),
     ("makelog", "build_log"), ("orchestrator", "xfstests"), ("recheck", "xfstests"),
     ("xfstests", "xfstests"), ("fio", "fio_bench"), ("run_manifest", "experiment"),
-    ("manifest", "experiment"), ("checkpoint", "experiment"), ("summary", "experiment"),
+    ("manifest", "experiment"), ("checkpoint", "experiment"), ("fail_summary", "fail_receipt"),
+    ("provenance", "provenance"), ("summary", "experiment"),
     ("results", "experiment"), ("derived", "experiment"), ("vmstat", "experiment"),
     ("raw_samples", "experiment"), ("buddyinfo", "experiment"), ("cycle_timing", "experiment"),
     ("synthetic_", "experiment"), ("fatal_scan", "experiment"),
@@ -75,7 +77,7 @@ def guess_category(path: str | Path) -> str:
         for needle, category in _CATEGORY_RULES:
             if needle in name:
                 return category
-        return "experiment" if "/trials/" in text else "worklog"
+        return "experiment" if ("/trials/" in text or "/rounds/" in text) else "worklog"
     if "/event_layer/" in text or text.startswith("event_layer/"):
         for needle, category in _CATEGORY_RULES:
             if needle in name:
@@ -103,11 +105,12 @@ def extract_experiment_path(relpath: str) -> str:
     parts = [part for part in after.split("/") if part]
     if len(parts) < 2:
         return ""
-    if "trials" in parts:
-        trial_index = parts.index("trials")
-        if trial_index + 1 >= len(parts):
+    segment = "rounds" if "rounds" in parts else ("trials" if "trials" in parts else "")
+    if segment:
+        seg_index = parts.index(segment)
+        if seg_index + 1 >= len(parts):
             return ""
-        exp, trial, file_start = "/".join(parts[:trial_index]), parts[trial_index + 1], trial_index + 2
+        exp, trial, file_start = "/".join(parts[:seg_index]), parts[seg_index + 1], seg_index + 2
     else:
         exp, trial, file_start = parts[0], "", 1
     cell = ""
@@ -116,7 +119,7 @@ def extract_experiment_path(relpath: str) -> str:
     file_name = "/".join(parts[file_start:]) if file_start < len(parts) else ""
     label = exp.rsplit("/", 1)[-1] if exp else root_name
     return json.dumps(
-        {"root": root_name, "exp": exp, "exp_label": label, "trial": trial, "cell": cell, "file": file_name},
+        {"root": root_name, "exp": exp, "exp_label": label, "trial": trial, "round": trial, "cell": cell, "file": file_name},
         ensure_ascii=False,
         separators=(",", ":"),
     )
@@ -132,10 +135,11 @@ def experiment_owner_directory(path: Path) -> Optional[Path]:
     after = parts[worklog_index + 1:]
     if not after:
         return None
-    if "trials" in after:
-        trial_index = after.index("trials")
-        if trial_index + 1 < len(after):
-            return Path(*parts[:worklog_index + trial_index + 3])
+    if "trials" in after or "rounds" in after:
+        seg = "rounds" if "rounds" in after else "trials"
+        seg_index = after.index(seg)
+        if seg_index + 1 < len(after):
+            return Path(*parts[:worklog_index + seg_index + 3])
     return Path(*parts[:worklog_index + 2])
 
 

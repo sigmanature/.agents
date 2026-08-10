@@ -1,0 +1,74 @@
+# D6 实施 SMOKE — log_view 看板增强（C12–C15）实施与测试结果
+
+- 域：D6（C12 实时进度视图 / C13 多来源日志面板 / C14 路径操作+server-exec 打开 / C15 编辑器配置）
+- 性质：build 域（真实改码）· 对照 docs/patches/log_view_dashboard.md + docs/patches/D6_test_spec.md
+- 时间：2026-08-09 · 环境：miniconda python3.13 + Playwright 1.61.1 + google-chrome
+
+## 改动文件（4 个，均在 log_view/ 下）
+
+| 文件 | 改动 |
+|---|---|
+| registry_server.py | +`TAIL_MAX_BYTES=50MB`/`_TAIL_CHUNK_MAX`/`_RUNNING_WHITELIST`；do_GET 新增 `/api/running`、`/api/tail/sources`、`/api/tail`、`/api/open`、`/api/editor-config`；do_POST 新增 `/api/editor-config`（读 body）；新增 `_collect_running`/`_tail_sources`/`_tail_file`/`_open_in_editor`/`_load_editor_config`/`_get_editor_config`/`_set_editor_config`/`_validate_editor_command`/`_editor_config_path`/`_log_toollog` |
+| registry_dashboard.py | `render_dashboard` 注入 `__TAIL_MAX__`（与 server 同源）；running 视图（下拉项 + runningHTML/pollRunning/2s 轮询）；日志面板（`#log-panel`/`#log-source`/`#log-windows`/`#log-output` + 多窗口 + 增量 tail + 大文件拦截复用 `.size-big`）；路径操作对象（`a[data-action="open"][data-path]` + Ctrl 悬停变色 + openInEditor）；设置面板（`#settings-panel`/`#editor-cmd`/editor-save）+ 对应 CSS/JS/bind/boot |
+| tests/test_server.py | 追加 DashboardEnhancementTests：31 个新用例（C12×6、C13×9、C14×6、C15×8、回归×2）；既有 4 用例未动 |
+| tests/ui/dashboard_enh.spec.js | 新建：16 个 Playwright 用例（U12×5、U13×4、U14×4、U15×3） |
+
+未动：registry_classify.py（D5 产物）、registry_scanner.py、registry_store.py、registry_cli.py 及其它既有测试。
+
+## 服务端单测（unittest/pytest）
+
+- 新增 31 用例：全部 pass
+- 既有 4 用例（ServerTests + HostSelectionTests）：pass
+- 全仓 tests/ 合计：**65 passed, 0 failed**（含 test_classifier/test_cli/test_registry_store/test_watcher）
+- 基线说明：任务书提及的 2 个既有 watcher/inotify 失败（test_watcher_api_delta_and_download、test_watcher_publish_survives_continuous_api_meta_polling）**在本环境未复现**（inotify 可用，均 pass）；无新增失败。
+
+## UI 测试（Playwright）
+
+- 新增 dashboard_enh.spec.js：**16 passed**
+  - U12-1/2/3/4/5 running 视图：进度卡片渲染、80% 实时更新、stale 置灰、running-log 跳转面板、无活跃文案
+  - U13-1/2/3/4 日志面板：自动选中首来源、增量追加行、双窗口切换/关闭、51MB 稀疏文件拦截（.size-big 红色提示 + dismiss）
+  - U14-1/2/3/4 路径操作：path-open 钩子 + Ctrl 高亮 #58a6ff、/bin/true 打开成功 toast、未配置/编辑器缺失错误 toast（URL 不变）
+  - U15-1/2/3/4 设置面板：保存 `code -r {file}` → GET 回读一致、非法配置 400 不覆盖、关闭重开回显
+- 回归（R-1）：incremental/visual/recent/tree 四个既有 spec **9 passed**
+- 合计：**25 passed, 0 failed**
+
+## 视觉确认（internal-vision，模型 ppio/pa/gpt-5.6-luna）
+
+截图存于本目录（6 张 png），逐张经 internal-vision 视觉模型确认：
+
+| 截图 | 视觉确认结论 |
+|---|---|
+| running-progress-card.png | ✅ 进度卡片（轮次 baseline）+ 蓝色渐变进度条 + "📈 实时进度"下拉选中 |
+| log-panel-single.png | ✅ 日志面板单窗口，等宽小字号日志行 |
+| log-panel-windows.png | ✅ 标签条 2 个标签（driver.log / launch.log），launch.log 高亮激活，内容以 "launch start ok" 开头（多窗口布局正确） |
+| log-panel-too-large.png | ✅ 红色警告（≈#ff7b72）"文件超过 50MB，不加载"+ ✕ 关闭按钮 |
+| path-open-ctrl-active.png | ✅ Ctrl 按下时路径旁 ↗ 图标蓝色高亮（≈#58a6ff），4 行均可见 |
+| settings-panel.png | ✅ 右上角 ⚙ 设置面板：输入框（code -r {file}）+ 蓝色保存按钮 + 关闭按钮 + 说明文字 |
+
+（注：当前会话模型不支持直接读图，视觉确认通过 internal-vision MCP 底层 `internal_vision_server._understand` 完成；log-panel-windows 曾因测试中重复截图覆盖导致误判，修复后重新确认。）
+
+## 安全硬要求自检（实施/验收）
+
+- [x] 4 个新 API 全部复用 `_safe_workspace_path`，越界返回 403（单测 T13-6/T14-4 覆盖 `../` 与绝对路径）
+- [x] `/api/open`：`subprocess.Popen(..., shell=False)` + 参数数组 + 单个 `{file}` 占位符；无字符串拼接进 shell
+- [x] 注入用例 T14-5：恶意配置直接写盘后 open 仍以参数数组执行，argv 捕获证明无 shell 解析
+- [x] >50MB 文件 server 侧 413 第二道防线 + 前端同源常量拦截（R-5 单测断言 HTML 注入值 == server 模块常量）
+- [x] C15 校验：非空字符串数组 / 恰好一个 `{file}` / `["{file}"]` 单独成词拒绝；原子写无 .tmp 残留
+- [x] 跨机 deeplink / Remote-SSH：未设计未实现，无相关代码
+- [x] 越界范围：仅改任务书指定的 4 个文件；registry_classify.py 未动
+
+## 与规格的 2 处实现说明（不越界，测试要求优先）
+
+1. tail 轮询停止条件：D6_test_spec U13-2 要求"追加行在首次 eof 后仍能出现"，因此窗口轮询仅在关闭/413/404/403 时停止，而不是"eof 且空 chunk 即停"（后者会使 U13-2 必失败）。服务器增量语义不变。
+2. T14-5 的"保存时拒绝 sh -c 注入配置"与 C15 显式校验规则（非空字符串数组 + 恰一个 {file} + {file} 不成词）矛盾：`["/bin/sh","-c","rm -rf {file}"]` 满足全部显式规则。按规格字面规则实现保存校验；注入防护由 open 侧 shell=False + 参数数组保证（用例改以"直接写盘恶意配置 → open 无 shell 解析"验证，与规格第二半句一致）。
+
+## pass/fail 计数
+
+- 服务端：65 passed / 0 failed（其中新增 31，既有 34）
+- UI：25 passed / 0 failed（其中新增 16，回归 9）
+- 基线既有 2 个 watcher 失败：本环境未复现（0 failed）
+- 视觉确认：6/6 通过
+
+## 结论
+
+C12/C13/C14/C15 全部实施完成并通过单元测试 + Playwright UI 测试 + internal-vision 视觉确认；安全硬要求全部满足；无越界改动。

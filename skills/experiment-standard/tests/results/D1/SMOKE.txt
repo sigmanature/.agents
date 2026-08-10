@@ -1,0 +1,10 @@
+D1 冒烟自检（SMOKE）
+====================
+日期: 2026-08-09 22:34:31
+运行方式: python3 -m unittest test_params_lib test_check_layout -v（于 tests/ 目录）
+测试文件:
+ - /home/nzzhao/.agents/skills/experiment-standard/tests/test_params_lib.py
+ - /home/nzzhao/.agents/skills/experiment-standard/tests/test_check_layout.py
+计数: PASS=29 FAIL=0 ERROR=0 SKIP=0（共 29）
+失败摘要: 无
+失败信息全文: tests/results/D1/UNITTEST_RUN.txt
