@@ -247,6 +247,20 @@ def resolve_manifest_sources(
 
     sources: list[Path] = []
     for raw in names_or_paths:
+        if any(ch in raw for ch in ("*", "?", "[")):
+            matches: set[Path] = set()
+            for base in (Path.cwd(), manifest_root):
+                for m in sorted(base.glob(raw)):
+                    if m.is_file() and m.suffix == ".json":
+                        matches.add(m.resolve())
+            if not matches:
+                raise FileNotFoundError(
+                    f"no manifest files matched glob: {raw} "
+                    f"(searched {Path.cwd()} and {manifest_root})"
+                )
+            sources.extend(sorted(matches))
+            continue
+
         candidate = Path(raw).expanduser()
         if candidate.is_file():
             sources.append(candidate.resolve())
