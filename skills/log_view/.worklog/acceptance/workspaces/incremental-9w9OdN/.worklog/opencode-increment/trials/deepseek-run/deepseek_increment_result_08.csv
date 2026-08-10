@@ -1,6 +1,0 @@
-metric,value
-iteration,8
-throughput_ops,1296
-latency_ms,112
-memory_mb,2560
-error_rate,3

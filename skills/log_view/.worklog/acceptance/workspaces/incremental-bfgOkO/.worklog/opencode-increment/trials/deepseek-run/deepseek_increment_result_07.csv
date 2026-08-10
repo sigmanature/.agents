@@ -1,6 +1,0 @@
-metric,value
-runtime_seconds,52
-memory_mb,704
-thrpt_mb_per_s,1250
-faults_total,6800
-success_rate,97.07

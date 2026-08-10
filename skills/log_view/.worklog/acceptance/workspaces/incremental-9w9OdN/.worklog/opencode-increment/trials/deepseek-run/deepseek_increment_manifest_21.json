@@ -1,8 +1,0 @@
-{
-  "experiment": "incremental-run-21",
-  "model": "deepseek/deepseek-v4-flash",
-  "iteration": 21,
-  "files_generated": 121,
-  "status": "completed",
-  "timestamp": "2026-08-09T00:00:00Z"
-}

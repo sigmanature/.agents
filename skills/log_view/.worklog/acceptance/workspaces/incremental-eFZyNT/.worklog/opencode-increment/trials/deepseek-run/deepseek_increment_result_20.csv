@@ -1,5 +1,0 @@
-metric,value
-increment_cycles,20
-throughput_iops,1020
-latency_us,70
-error_rate,0
