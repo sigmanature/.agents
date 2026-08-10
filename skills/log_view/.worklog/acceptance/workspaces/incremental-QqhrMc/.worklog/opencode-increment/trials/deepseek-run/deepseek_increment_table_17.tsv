@@ -1,6 +1,0 @@
-metric	value
-trial_iterations	17
-avg_latency_ms	151
-p99_latency_ms	285
-throughput_ops_s	919
-memory_mb	4368

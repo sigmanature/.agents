@@ -1,4 +1,0 @@
-[2026-08-09 22:50:00] trial 10: start
-[2026-08-09 22:50:02] trial 10: workload launched, iterations=120
-[2026-08-09 22:50:31] trial 10: sampling done, avg_latency_ms=60
-[2026-08-09 22:50:35] trial 10: exit 0
