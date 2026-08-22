@@ -1,0 +1,34 @@
+From 845efaf794b4564f593b66fa12b56d3d119c5e2e Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Mon, 3 Aug 2026 16:58:05 +0800
+Subject: [PATCH] binder: tag order-0 buffer allocations
+
+Change-Id: I25e67bbffd983115c0d7687771d16573aa7aff9c
+---
+ drivers/android/binder_alloc.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/drivers/android/binder_alloc.c b/drivers/android/binder_alloc.c
+index 979c96b74cad..0429a6178b21 100644
+--- a/drivers/android/binder_alloc.c
++++ b/drivers/android/binder_alloc.c
+@@ -22,6 +22,7 @@
+ #include <asm/cacheflush.h>
+ #include <linux/uaccess.h>
+ #include <linux/highmem.h>
++#include <linux/order0_provenance.h>
+ #include <linux/sizes.h>
+ #include <kunit/visibility.h>
+ #include "binder_alloc.h"
+@@ -287,6 +288,8 @@ static struct page *binder_page_alloc(struct binder_alloc *alloc,
+ 	page = alloc_page(GFP_KERNEL | __GFP_HIGHMEM | __GFP_ZERO);
+ 	if (!page)
+ 		return NULL;
++	order0_provenance_record_root(page_folio(page),
++				      ORDER0_SOURCE_BINDER_BUFFER);
+ 
+ 	/* allocate and install shrinker metadata under page->private */
+ 	mdata = kzalloc(sizeof(*mdata), GFP_KERNEL);
+-- 
+2.43.0
+

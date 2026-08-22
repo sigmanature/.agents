@@ -7,6 +7,26 @@ description: 跑长测实验、建实验目录、管理实验参数与结果、�
 
 长测实验全流程标准化 + 工具自维护系统。**这是整套 harness 的总入口**：要跑长测、建实验、管参数、复现历史实验、或维护本工具链，都从这里开始。
 
+## 适用范围（重要）
+
+本工具链只定义编排骨架：目录约定（`.worklog/<主题>/rounds/<轮次>/`）、PARAMS.md 参数游标、gate 自检、manifest 快照、provenance 溯源、log_view 看板。它与具体设备（CVD、Pixel、QEMU……）和具体负载（memstress、kfragd、mTHP 参数……）无关，可以容纳任意形式的实验。
+
+### 组件边界模型（通用规则）
+
+任意实验都可拆为：若干**组件** + 一个**编排层**。本工具链只提供编排层——顶层 PARAMS.md 是唯一手改点，解析后把配置分发到各组件；组件是自包含的独立对象（例如 memstress、长测脚本、设备准备脚本……），每个组件自带自己的默认配置 manifest。
+
+1. **组件归属**：每个组件的默认配置 manifest 位于**组件自己的项目目录**内。"默认""原包""标准配置"等词只归属组件自身，不指向任何其他文件或目录。
+
+2. **引用规则**：组件间的配置引用必须写绝对路径，并在 PARAMS.md 钉死；禁止用模糊词代指其他组件的配置。
+
+3. **快照不是配置**：运行产生的 `run_manifest.json` 是运行快照（记录实际发生的事）；`.worklog/` 下的历史运行是历史快照。二者都不是任何组件的默认配置，不参与"默认/原包/标准"语义。
+
+4. **复现是显式指令**：历史快照只在用户明确要求"复现某轮"时作为输入；用户没有说"复现"时，历史快照对配置选择不可见。
+
+5. **组件间解耦**：不同组件的配置相互独立、各自有 manifest 描述，不得混用或相互代指。
+
+工作区 `.worklog/` 下的历史运行是历史产物，不是本技能的规范示例；判断规范与否以本技能 `scripts/`、`lib/` 为准。
+
 ## 我要做 X → 读哪个文件 / 用哪个组件
 
 | 你要做的事 | 入口 |
@@ -15,7 +35,9 @@ description: 跑长测实验、建实验目录、管理实验参数与结果、�
 | 一步复现某次历史实验 | `scripts/newexp.sh <主题> --from manifest <该轮 manifest.json>` |
 | 写/改一个长测脚本 | 抄 `scripts/run_topic_longtest.sh` 薄壳（source `lib/experiment_lib.sh`，只填 preflight_domain + runtime_probes） |
 | 定义参数与多轮配置 | 改主题顶层 `PARAMS.md`（参数表 + 轮次表，唯一手改点） |
-| 看实验进度/日志/结果 | log_view 看板：树视图下钻、实时进度视图、多来源日志面板 |
+| 推迟/定时启动另一个实验（串行等待） | `scripts/defer.sh 22:00 --domain pixel --device <serial> --session <规划会话ID>` |
+| 一键连到正在跑的实验 | `scripts/exp_attach.sh <domain> <device>`（或 log_view 游标视图复制 attach 命令） |
+| 看实验进度/日志/结果 | log_view 看板：树视图下钻、实时进度视图、游标视图、多来源日志面板 |
 | 排查本工具出的问题 | 先读 `docs/DIAGNOSIS.md`，再看 `event_layer/toollog/<模块>.log` |
 
 ## 目录约定（硬规则）
@@ -40,7 +62,11 @@ description: 跑长测实验、建实验目录、管理实验参数与结果、�
 | provenance | `lib/provenance.py` | 溯源：生成脚本 + 内核 diff/commit |
 | describe_round | `scripts/describe_round.py` | 实验后流程：带上下文让 DSV4 Flash 写文件用途回 log_view |
 | params_maintain_hook | `scripts/params_maintain_hook.py` | 改 PARAMS.md 时甩给 DSV4 Flash 维护并回验（codex+opencode） |
-| log_view 看板 | `~/.agents/skills/log_view/` | 树递归下钻 / 实时进度 / 多来源日志 / 路径 server-exec 打开 / 编辑器配置 |
+| defer | `scripts/defer.sh` | 推迟任务：到点轮询设备空闲 → 双窗格 tmux（左实验/右 agent）启动 → 通知 → 实验结束释放游标 |
+| exp_attach | `scripts/exp_attach.sh` | 读游标一键 attach 正在运行的实验 tmux 会话 |
+| registry | `lib/registry.sh` | 实验游标 `~/.worklog/run_cursor.json`：flock 原子 claim/release/heartbeat |
+| poll | `lib/poll.sh` | 设备空闲轮询：exit_code 判定 / 心跳超时告警 / max-wait 超时 |
+| log_view 看板 | `~/.agents/skills/log_view/` | 树递归下钻 / 实时进度 / 游标视图 / 多来源日志 / 路径 server-exec 打开 / 编辑器配置 |
 
 ## 核心体验
 

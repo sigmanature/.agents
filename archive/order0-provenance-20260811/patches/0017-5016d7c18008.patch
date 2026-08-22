@@ -1,0 +1,73 @@
+From 5016d7c18008b64e1188391c87ed5475a7451e1e Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 01:17:03 +0800
+Subject: [PATCH] mm: attribute vmalloc order-0 pages
+
+Change-Id: Id0ce73cf97eeb4e95589fafbd478a75aecf83f24
+---
+ include/linux/order0_provenance.h | 1 +
+ mm/order0_provenance.c            | 1 +
+ mm/vmalloc.c                      | 9 +++++++++
+ 3 files changed, 11 insertions(+)
+
+diff --git a/include/linux/order0_provenance.h b/include/linux/order0_provenance.h
+index 104ee9872821..5316c23c6356 100644
+--- a/include/linux/order0_provenance.h
++++ b/include/linux/order0_provenance.h
+@@ -19,6 +19,7 @@ enum order0_alloc_source {
+ 	ORDER0_SOURCE_SWAPIN,
+ 	ORDER0_SOURCE_SWAP_METADATA,
+ 	ORDER0_SOURCE_SECRETMEM,
++	ORDER0_SOURCE_VMALLOC,
+ 	ORDER0_SOURCE_UFFD_MFILL,
+ 	ORDER0_SOURCE_SHMEM,
+ 	ORDER0_SOURCE_VIRTIO_DRM_SHMEM,
+diff --git a/mm/order0_provenance.c b/mm/order0_provenance.c
+index c436b7b2b0e6..c069ea7aafe8 100644
+--- a/mm/order0_provenance.c
++++ b/mm/order0_provenance.c
+@@ -82,6 +82,7 @@ static const char * const order0_source_names[ORDER0_SOURCE_NR] = {
+ 	[ORDER0_SOURCE_SWAPIN] = "swapin",
+ 	[ORDER0_SOURCE_SWAP_METADATA] = "swap_metadata",
+ 	[ORDER0_SOURCE_SECRETMEM] = "secretmem",
++	[ORDER0_SOURCE_VMALLOC] = "vmalloc",
+ 	[ORDER0_SOURCE_UFFD_MFILL] = "uffd_mfill",
+ 	[ORDER0_SOURCE_SHMEM] = "shmem",
+ 	[ORDER0_SOURCE_VIRTIO_DRM_SHMEM] = "virtio_drm_shmem",
+diff --git a/mm/vmalloc.c b/mm/vmalloc.c
+index d82e89682896..c9a71bf441c9 100644
+--- a/mm/vmalloc.c
++++ b/mm/vmalloc.c
+@@ -43,6 +43,7 @@
+ #include <asm/tlbflush.h>
+ #include <asm/shmparam.h>
+ #include <linux/page_owner.h>
++#include <linux/order0_provenance.h>
+ 
+ #define CREATE_TRACE_POINTS
+ #include <trace/events/vmalloc.h>
+@@ -3637,6 +3638,10 @@ vm_area_alloc_pages(gfp_t gfp, int nid,
+ 			if (nr != nr_pages_request)
+ 				break;
+ 		}
++
++		for (i = 0; i < nr_allocated; i++)
++			order0_provenance_record_root(page_folio(pages[i]),
++						      ORDER0_SOURCE_VMALLOC);
+ 	}
+ 
+ 	/* High-order pages or fallback path if "bulk" fails. */
+@@ -3662,6 +3667,10 @@ vm_area_alloc_pages(gfp_t gfp, int nid,
+ 		if (order)
+ 			split_page(page, order);
+ 
++		if (!order)
++			order0_provenance_record_root(page_folio(page),
++						      ORDER0_SOURCE_VMALLOC);
++
+ 		/*
+ 		 * Careful, we allocate and map page-order pages, but
+ 		 * tracking is done per PAGE_SIZE page so as to keep the
+-- 
+2.43.0
+

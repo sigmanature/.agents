@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import internal_vision_server as vision  # noqa: E402  (reuse _understand etc.)
 
 LOG_PATH = Path(__file__).resolve().parent / "vision_hook.log"
+HOOK_LAYER_LOG = Path(__file__).resolve().parent.parent / "hooks" / "hook-layer.log"
 
 PROMPT = (
     "请用中文分析这张图片，并严格按照以下三部分输出（使用 Markdown）：\n"
@@ -43,11 +44,13 @@ _MIME_SUFFIX = {
 
 
 def _log(message: str) -> None:
-    try:
-        with LOG_PATH.open("a") as handle:
-            handle.write(f"[{datetime.now(timezone.utc).isoformat()}] {message}\n")
-    except OSError:
-        pass
+    line = f"[{datetime.now(timezone.utc).isoformat()}][script:internal_vision_hook] {message}\n"
+    for log_path in (LOG_PATH, HOOK_LAYER_LOG):
+        try:
+            with log_path.open("a") as handle:
+                handle.write(line)
+        except OSError:
+            pass
 
 
 def _resolve_image_path(part: dict[str, Any]) -> Path | None:
@@ -55,11 +58,15 @@ def _resolve_image_path(part: dict[str, Any]) -> Path | None:
     url = part.get("url") or ""
     if url.startswith("data:"):
         try:
-            mime, _, encoded = url[5:].partition(";base64,")
+            mime, marker, encoded = url[5:].partition(";base64,")
+            if not marker:
+                raise ValueError("unsupported data URL")
             suffix = _MIME_SUFFIX.get(mime, ".png")
             fd, tmp = tempfile.mkstemp(prefix="opencode_vision_", suffix=suffix)
             with os.fdopen(fd, "wb") as handle:
-                handle.write(base64.b64decode(encoded))
+                encoded = encoded.strip()
+                encoded += "=" * (-len(encoded) % 4)
+                handle.write(base64.b64decode(encoded, validate=True))
             return Path(tmp)
         except Exception as error:  # noqa: BLE001
             _log(f"failed to decode data url: {error}")
@@ -85,10 +92,33 @@ def _replacement_text(part: dict[str, Any], path: Path, result: dict[str, Any]) 
     )
 
 
+def _failure_part(part: dict[str, Any], reason: str) -> dict[str, Any]:
+    name = part.get("filename") or "clipboard image"
+    return {
+        "id": part.get("id"),
+        "sessionID": part.get("sessionID"),
+        "messageID": part.get("messageID"),
+        "type": "text",
+        "text": (
+            "【图片识别失败】\n"
+            f"图片来源: {name}\n"
+            "识图 hook 已将无法解码的图片替换为这段提示，避免 OpenCode 再次解析坏图片。\n"
+            f"原因: {reason}"
+        ),
+    }
+
+
 def main() -> None:
-    raw = os.environ.get("HOT_HOOK_PARTS", "")
+    raw = os.environ.get("HOT_HOOK_PARTS_FILE") or os.environ.get("HOT_HOOK_PARTS", "")
     if not raw:
         return
+    parts_file = os.environ.get("HOT_HOOK_PARTS_FILE")
+    if parts_file:
+        try:
+            raw = Path(parts_file).read_text()
+        except OSError as error:
+            _log(f"cannot read parts file {parts_file}: {error}")
+            return
     try:
         parts = json.loads(raw)
     except json.JSONDecodeError as error:
@@ -111,12 +141,16 @@ def main() -> None:
         part = parts[index]
         path = _resolve_image_path(part)
         if path is None:
-            _log(f"cannot resolve image for part {part.get('id', '?')}, url={part.get('url')!r}")
+            parts[index] = _failure_part(part, "无法解析图片路径或 data URL")
+            changed = True
+            _log(f"cannot resolve image for part {part.get('id', '?')}, replaced with failure text")
             continue
         try:
             result = vision._understand(str(path), PROMPT)
         except Exception as error:  # noqa: BLE001
             _log(f"vision failed for {path}: {error}")
+            parts[index] = _failure_part(part, str(error))
+            changed = True
             continue
         finally:
             if path.is_file() and str(path.name).startswith("opencode_vision_"):

@@ -222,7 +222,7 @@ Reference inserter: `~/learn_os/runs/.../insert_final.py`
 | analyze_v2.py | `~/learn_os/runs/.../analyze_v2.py` | v2 含 MAP_FIXED 统计 |
 | generate_charts.py | `~/learn_os/runs/.../generate_charts.py` | matplotlib 图表生成 |
 | insert_final.py | `~/learn_os/runs/.../insert_final.py` | python-docx 插入报告 |
-| run_memstress_slim.py | `~/.agents/skills/android-thp-fallback-sampler/scripts/` | 瘦身版 memstress |
+| run_memstress_slim.py | `~/.agents/skills/exp_framework/scripts/` | 瘦身版 memstress |
 
 ## 交叉引用
 
@@ -231,4 +231,4 @@ Reference inserter: `~/learn_os/runs/.../insert_final.py`
 - `bishe-guider` — 论文章节结构和写作规范
 - `long_shell_spec.md` — 长期脚本运行规范（setsid, flock, cleanup）
 - `mmap-lock-contention-analysis` — mmap_lock 竞争分析（含 trace 采集脚本）
-- `android-thp-fallback-sampler` — memstress workload 工具
+- `exp_framework` — memstress workload 工具

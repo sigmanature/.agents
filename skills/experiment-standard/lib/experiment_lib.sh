@@ -20,6 +20,24 @@ EXP_CHECK_LAYOUT_PY=${EXP_CHECK_LAYOUT_PY:-$EXP_SKILL_DIR/lib/check_layout.py}
 # verify_runtime 的 runner（params_lib 契约里的注入可调用）；真实环境是 adb 包装，
 # 测试用 fake；默认 cat（空转）。
 EXP_PROBE_RUNNER_CMD=${EXP_PROBE_RUNNER_CMD:-cat}
+# 实验后端分发（可选）：薄壳设 EXP_BACKEND=<名> + EXP_BACKEND_MODULE=<backend.py 路径>，
+# 打开后 gate 的 verify 与每轮 manifest 语义化整体走后端；不设则行为与旧版完全一致。
+EXP_BACKEND=${EXP_BACKEND:-}
+EXP_BACKEND_MODULE=${EXP_BACKEND_MODULE:-}
+# 后端 device_ctx（verify 用）：serial / domain / use_su。
+EXP_SERIAL=${EXP_SERIAL:-${FOLIO_S:-}}
+EXP_DOMAIN=${EXP_DOMAIN:-pixel}
+EXP_USE_SU=${EXP_USE_SU:-true}
+# 薄壳自动登记游标（实验域+设备号）：EXP_SERIAL 空则跳过（无设备场景保持旧行为）。
+# EXP_EXP_ID 可覆盖实验名（默认轮次目录名）；EXP_SESSION_ID/EXP_AGENT_TOOL 供游标展示。
+EXP_EXP_ID=${EXP_EXP_ID:-}
+EXP_SESSION_ID=${EXP_SESSION_ID:-}
+EXP_AGENT_TOOL=${EXP_AGENT_TOOL:-opencode}
+# 游标库（registry.sh）存在则 source（claim/release/heartbeat 自动接入）。
+if [ -f "$EXP_SKILL_DIR/lib/registry.sh" ]; then
+  # shellcheck source=/dev/null
+  source "$EXP_SKILL_DIR/lib/registry.sh"
+fi
 
 EXP_ACTIVE_PIDS=""
 EXP_CLEANUP_DONE=0
@@ -27,6 +45,79 @@ EXP_CLEANUP_DONE=0
 exp_tool_log() {
   mkdir -p "$(dirname "$EXP_TOOLLOG")"
   printf '%s %s\n' "$(date -Is)" "$*" >>"$EXP_TOOLLOG"
+}
+
+# --- 实验后端注册（可选分发） ---
+
+# exp_backend_register：EXP_BACKEND + EXP_BACKEND_MODULE 齐时注册后端模块。
+# 幂等（已注册跳过）；未配置时静默返回 0（保持旧行为）。
+exp_backend_register() {
+  [ -n "$EXP_BACKEND" ] || return 0
+  [ -n "$EXP_BACKEND_MODULE" ] || {
+    exp_tool_log "exp_backend_register SKIP: EXP_BACKEND=$EXP_BACKEND 但 EXP_BACKEND_MODULE 未设置"
+    return 1
+  }
+  python3 -c "
+import os, sys
+sys.path.insert(0, '$EXP_SKILL_DIR/lib')
+import backend_registry
+name = os.environ.get('EXP_BACKEND', '')
+mod = os.environ.get('EXP_BACKEND_MODULE', '')
+if not backend_registry.is_registered(name):
+    backend_registry.register(name, mod)
+" 2>&1 | sed 's/^/backend: /'
+  exp_tool_log "exp_backend_register name=$EXP_BACKEND module=$EXP_BACKEND_MODULE"
+}
+
+# exp_backend_device_ctx：薄壳可覆盖返回 JSON；默认从 EXP_SERIAL/EXP_DOMAIN/EXP_USE_SU 构造。
+exp_backend_device_ctx() {
+  printf '{"serial": "%s", "platform": "%s", "domain": "%s", "use_su": %s}' \
+    "${EXP_SERIAL:-}" "${EXP_DOMAIN:-pixel}" "${EXP_DOMAIN:-pixel}" "${EXP_USE_SU:-true}"
+}
+
+# exp_device_register：薄壳运行即登记游标（实验域+设备号）。
+#   - EXP_SERIAL 空 → 跳过（无设备场景保持旧行为）
+#   - 同键已有 running 且 run_dir 相同 → 幂等跳过（自己重入）
+#   - 同键已有 running 且 run_dir 不同 → 拒绝（串行互斥保护，return 2）
+#   - 在 tmux 内运行 → 自动记录当前 tmux 会话名（exp_attach 可一键连）
+exp_device_register() {
+  [ -n "${EXP_SERIAL:-}" ] || return 0
+  [ -n "$EXP_RUN_ROOT" ] || return 0
+  local exp_id tmux_name
+  exp_id=${EXP_EXP_ID:-$(basename "$EXP_RUN_ROOT")}
+  tmux_name=""
+  if [ -n "${TMUX:-}" ] && command -v tmux >/dev/null 2>&1; then
+    tmux_name=$(tmux display-message -p '#S' 2>/dev/null || true)
+  fi
+  local existing
+  existing=$(cursor_get "$EXP_DOMAIN" "$EXP_SERIAL")
+  if [ -n "$existing" ]; then
+    local e_state e_run
+    e_state=$(printf '%s' "$existing" | python3 -c "import json,sys;print(json.load(sys.stdin).get('state',''))")
+    e_run=$(printf '%s' "$existing" | python3 -c "import json,sys;print(json.load(sys.stdin).get('run_dir',''))")
+    if [ "$e_state" = "running" ] && [ "$e_run" = "$EXP_RUN_ROOT" ]; then
+      exp_tool_log "exp_device_register SKIP 幂等 (同 run_dir)"
+      return 0
+    fi
+    if [ "$e_state" = "running" ]; then
+      echo "exp_device_register REFUSED: ($EXP_DOMAIN,$EXP_SERIAL) 已有另一实验在跑（$e_run），串行互斥"
+      exp_tool_log "exp_device_register REFUSED running run_dir=$e_run"
+      return 2
+    fi
+  fi
+  cursor_claim "$EXP_DOMAIN" "$EXP_SERIAL" "$exp_id" "$EXP_RUN_ROOT" \
+    "${tmux_name:-}" "${EXP_SESSION_ID:-}" "${EXP_AGENT_TOOL:-}"
+  exp_tool_log "exp_device_register OK domain=$EXP_DOMAIN serial=$EXP_SERIAL exp_id=$exp_id"
+}
+
+# exp_device_release：driver 结束时释放游标（exit_code 判定 done/failed）。
+exp_device_release() {
+  [ -n "${EXP_SERIAL:-}" ] || return 0
+  local rc_file="$EXP_RUN_ROOT/state/exit_code" rc=0
+  [ -s "$rc_file" ] && rc=$(cat "$rc_file" 2>/dev/null || echo 0)
+  local state=done; [ "$rc" -ne 0 ] && state=failed
+  cursor_release "$EXP_DOMAIN" "$EXP_SERIAL" "$state" "exit_rc=$rc"
+  exp_tool_log "exp_device_release OK state=$state rc=$rc"
 }
 
 # --- 生命周期：start / run / stop / status ---
@@ -69,14 +160,19 @@ exp_start() {
 exp_run_driver() {
   local run_root=$1 main_fn=${2:-exp_driver_main}
   EXP_RUN_ROOT=$run_root
+  exp_backend_register || true
+  exp_device_register || {
+    exp_tool_log "exp_run_driver REFUSED: 设备登记失败 rc=$?"
+    return 2
+  }
   local state_dir="$run_root/state"
   mkdir -p "$state_dir"
   : >"$state_dir/exit_code"
   exp_write_status "$run_root" starting "driver"
-  trap 'exp_cleanup_driver "$run_root"' EXIT
-  trap 'exp_on_signal "$run_root" INT' INT
-  trap 'exp_on_signal "$run_root" TERM' TERM
-  trap 'exp_on_signal "$run_root" HUP' HUP
+  trap 'exp_cleanup_driver "$EXP_RUN_ROOT"' EXIT
+  trap 'exp_on_signal "$EXP_RUN_ROOT" INT' INT
+  trap 'exp_on_signal "$EXP_RUN_ROOT" TERM' TERM
+  trap 'exp_on_signal "$EXP_RUN_ROOT" HUP' HUP
   local rc=127
   if declare -F "$main_fn" >/dev/null 2>&1; then
     "$main_fn" "$run_root"
@@ -102,6 +198,7 @@ exp_cleanup_driver() {
   if [ "$rc" -ne 0 ] && [ ! -s "$state_dir/stop_reason" ]; then
     printf 'exit_rc=%s %s\n' "$rc" "$(date -Is)" >"$state_dir/stop_reason"
   fi
+  exp_device_release || true
   exp_tool_log "exp_cleanup_driver rc=$rc run_root=$run_root"
 }
 
@@ -124,6 +221,9 @@ exp_write_status() {
     printf 'run_root=%s\n' "$run_root"
   } >"$state_dir/status.env"
   printf '%s phase=%s detail=%s\n' "$(date -Is)" "$phase" "$detail" >"$state_dir/heartbeat"
+  if [ -n "${EXP_SERIAL:-}" ] && declare -F cursor_heartbeat >/dev/null 2>&1; then
+    cursor_heartbeat "$EXP_DOMAIN" "$EXP_SERIAL" 2>/dev/null || true
+  fi
 }
 
 # exp_stop <run_root>：PGID TERM → 超时 → KILL（参考原脚本 stop_cmd）。
@@ -464,29 +564,45 @@ PY
 #   to_manifest <round> <out_dir>。读取 $EXP_PARAMS_MD。
 exp_params() {
   local fn=$1; shift
-  PARAMS_LIB_PY="$EXP_PARAMS_PY" EXP_PARAMS_MD="${EXP_PARAMS_MD:-}" python3 - "$fn" "$@" <<'PY'
-import json, os, sys
+  PARAMS_LIB_PY="$EXP_PARAMS_PY" EXP_PARAMS_MD="${EXP_PARAMS_MD:-}" \
+    EXP_BACKEND="${EXP_BACKEND:-}" EXP_BACKEND_MODULE="${EXP_BACKEND_MODULE:-}" \
+    EXP_DOMAIN="${EXP_DOMAIN:-pixel}" EXP_SERIAL="${EXP_SERIAL:-}" \
+    python3 - "$fn" "$@" <<'PY'
+import importlib.util, json, os, sys
 sys.path.insert(0, os.path.dirname(os.environ["PARAMS_LIB_PY"]))
 import params_lib
+
+def _load_backend():
+    mod_path = os.environ.get("EXP_BACKEND_MODULE", "")
+    if not mod_path:
+        return None
+    name = os.environ.get("EXP_BACKEND", "backend")
+    spec = importlib.util.spec_from_file_location(name, mod_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
 fn = sys.argv[1]
 args = sys.argv[2:]
 parsed = params_lib.parse(os.environ["EXP_PARAMS_MD"])
-if fn == "expand_rounds":
-    for r in params_lib.expand_rounds(parsed):
+backend = _load_backend()
+for r in params_lib.expand_rounds(parsed):
+    if fn == "expand_rounds":
         print(r["round_name"])
-elif fn == "fingerprint":
-    for r in params_lib.expand_rounds(parsed):
-        if r["round_name"] == args[0]:
-            print(params_lib.config_fingerprint(r["full_config"]))
-            break
-elif fn == "to_manifest":
-    for r in params_lib.expand_rounds(parsed):
-        if r["round_name"] == args[0]:
-            print(params_lib.to_manifest(args[0], r["full_config"], args[1]))
-            break
-else:
-    sys.stderr.write(f"exp_params: unknown fn {fn}\n")
-    sys.exit(2)
+    elif fn == "fingerprint" and r["round_name"] == args[0]:
+        config = params_lib.semanticize(r["full_config"], backend,
+                                        parsed.get("probes", []))
+        print(params_lib.config_fingerprint(config))
+        break
+    elif fn == "to_manifest" and r["round_name"] == args[0]:
+        config = params_lib.semanticize(r["full_config"], backend,
+                                        parsed.get("probes", []))
+        device = None
+        if os.environ.get("EXP_SERIAL"):
+            device = {"domain": os.environ.get("EXP_DOMAIN", ""),
+                      "serial": os.environ["EXP_SERIAL"]}
+        print(params_lib.to_manifest(args[0], config, args[1], device=device))
+        break
 PY
 }
 
@@ -502,6 +618,7 @@ PY
 exp_gate() {
   local run_root=$1 topic_dir=$2 params_md=$3
   local ok=1 out="" rc=0
+  exp_backend_register || true
   # (0) 薄壳域前置检查
   if declare -F preflight_domain >/dev/null 2>&1; then
     if ! preflight_domain; then
@@ -532,8 +649,10 @@ exp_gate() {
     fi
     out=$(PARAMS_LIB_PY="$EXP_PARAMS_PY" EXP_PARAMS_MD="$params_md" \
       PROBE_RUNNER_CMD="$EXP_PROBE_RUNNER_CMD" RUNTIME_PROBES_EXTRA="$probes_extra" \
+      EXP_BACKEND="${EXP_BACKEND:-}" EXP_BACKEND_MODULE="${EXP_BACKEND_MODULE:-}" \
+      EXP_DEVICE_CTX_JSON="$(exp_backend_device_ctx)" \
       python3 - <<'PY'
-import json, os, shlex, subprocess, sys
+import importlib.util, json, os, shlex, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.environ["PARAMS_LIB_PY"]))
 import params_lib
 parsed = params_lib.parse(os.environ["EXP_PARAMS_MD"])
@@ -546,12 +665,26 @@ for line in os.environ.get("RUNTIME_PROBES_EXTRA", "").splitlines():
     if len(parts) >= 4:
         probes.append({"param": parts[0], "domain": parts[1],
                        "check": parts[2], "owner": parts[3]})
+mod_path = os.environ.get("EXP_BACKEND_MODULE", "")
+backend = None
+if mod_path:
+    name = os.environ.get("EXP_BACKEND", "backend")
+    spec = importlib.util.spec_from_file_location(name, mod_path)
+    backend = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(backend)
 runner_cmd = os.environ["PROBE_RUNNER_CMD"]
 def runner(*args):
-    out = subprocess.run(shlex.split(runner_cmd) + list(args),
-                         capture_output=True, text=True)
+    cmd = shlex.split(runner_cmd) + [json.dumps(a, ensure_ascii=False) for a in args]
+    out = subprocess.run(cmd, capture_output=True, text=True)
     return out.stdout.strip()
-results = params_lib.verify_runtime(parsed.get("defaults", {}), probes, runner)
+device_ctx = {}
+ctx_raw = os.environ.get("EXP_DEVICE_CTX_JSON", "{}")
+try:
+    device_ctx = json.loads(ctx_raw)
+except ValueError:
+    pass
+results = params_lib.verify_runtime(parsed.get("defaults", {}), probes, runner,
+                                    backend=backend, device_ctx=device_ctx)
 all_ok = True
 for param, expected, actual, ok in results:
     print(f"probe param={param} expected={expected} actual={actual} ok={ok}")

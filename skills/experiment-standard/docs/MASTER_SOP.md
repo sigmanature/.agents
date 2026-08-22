@@ -25,6 +25,10 @@
 | C14 | log_view 路径操作+server-exec 打开 | 同上 | D6 |
 | C15 | 编辑器配置（server 侧存储） | 同上 | D6 |
 | C16 | 描述生成架构切换 | (D4 一并处理) | D4 |
+| C17 | defer.sh 推迟任务 + 双窗格 tmux 启动 | scripts/defer.sh | D2 |
+| C18 | exp_attach.sh 一键连实验 tmux 会话 | scripts/exp_attach.sh | D2 |
+| C19 | registry.sh 实验游标（flock 原子 claim/release） | lib/registry.sh | D2 |
+| C20 | poll.sh 设备空闲轮询 + 心跳告警 | lib/poll.sh | D2 |
 | T1 | 每模块的眼（toollog 约定） | 各模块内嵌 | 各域自带 |
 | T2 | MAINTENANCE_LOG.md 诊断日志模板 | docs/MAINTENANCE_LOG.md | D7 |
 | T3 | DIAGNOSIS.md 入口路标 | docs/DIAGNOSIS.md | D7 |

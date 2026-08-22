@@ -1,0 +1,59 @@
+From d9cb030c411cd45a38daf11f86d84c0b7e5bc08b Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 00:52:31 +0800
+Subject: [PATCH] mm: attribute KSM order-0 replacement pages
+
+Change-Id: Ia1fdf84d887b333420ca4d5ad57d4c35f2903699
+---
+ include/linux/order0_provenance.h | 1 +
+ mm/ksm.c                          | 2 ++
+ mm/order0_provenance.c            | 1 +
+ 3 files changed, 4 insertions(+)
+
+diff --git a/include/linux/order0_provenance.h b/include/linux/order0_provenance.h
+index 65a3635ab338..70151c4c745a 100644
+--- a/include/linux/order0_provenance.h
++++ b/include/linux/order0_provenance.h
+@@ -29,6 +29,7 @@ enum order0_alloc_source {
+ 	ORDER0_SOURCE_ZSMALLOC,
+ 	ORDER0_SOURCE_PAGE_FRAG,
+ 	ORDER0_SOURCE_SPLICE,
++	ORDER0_SOURCE_KSM,
+ 	ORDER0_SOURCE_NR,
+ };
+ 
+diff --git a/mm/ksm.c b/mm/ksm.c
+index c4e730409949..dff0cbf8d51b 100644
+--- a/mm/ksm.c
++++ b/mm/ksm.c
+@@ -16,6 +16,7 @@
+ #include <linux/errno.h>
+ #include <linux/mm.h>
+ #include <linux/mm_inline.h>
++#include <linux/order0_provenance.h>
+ #include <linux/fs.h>
+ #include <linux/mman.h>
+ #include <linux/sched.h>
+@@ -3092,6 +3093,7 @@ struct folio *ksm_might_need_to_copy(struct folio *folio,
+ 		new_folio = NULL;
+ 	}
+ 	if (new_folio) {
++		order0_provenance_record_root(new_folio, ORDER0_SOURCE_KSM);
+ 		if (copy_mc_user_highpage(folio_page(new_folio, 0), page,
+ 								addr, vma)) {
+ 			folio_put(new_folio);
+diff --git a/mm/order0_provenance.c b/mm/order0_provenance.c
+index ff10250837ef..9b714222d00a 100644
+--- a/mm/order0_provenance.c
++++ b/mm/order0_provenance.c
+@@ -92,6 +92,7 @@ static const char * const order0_source_names[ORDER0_SOURCE_NR] = {
+ 	[ORDER0_SOURCE_ZSMALLOC] = "zsmalloc",
+ 	[ORDER0_SOURCE_PAGE_FRAG] = "page_frag",
+ 	[ORDER0_SOURCE_SPLICE] = "splice",
++	[ORDER0_SOURCE_KSM] = "ksm",
+ };
+ 
+ static const char * const order0_pcp_flow_names[ORDER0_PCP_FLOW_NR] = {
+-- 
+2.43.0
+

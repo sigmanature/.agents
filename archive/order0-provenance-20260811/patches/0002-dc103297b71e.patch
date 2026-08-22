@@ -1,0 +1,77 @@
+From dc103297b71e49be30be7e4dcc94a9890825c275 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Mon, 3 Aug 2026 16:54:19 +0800
+Subject: [PATCH] mm: wire order-0 provenance into allocator lifecycle
+
+Change-Id: Idd2bd1ebc45b9345a79c997e02c7d9c636967c24
+---
+ mm/page_alloc.c | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/mm/page_alloc.c b/mm/page_alloc.c
+index 5799aaabac8f..7f6da8638f87 100644
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -57,6 +57,7 @@
+ #include <linux/delayacct.h>
+ #include <linux/cacheinfo.h>
+ #include <linux/pgalloc_tag.h>
++#include <linux/order0_provenance.h>
+ #include <asm/div64.h>
+ #include "internal.h"
+ #include "shuffle.h"
+@@ -1488,6 +1489,8 @@ static void free_pcppages_bulk(struct zone *zone, int count,
+ 			list_del(&page->pcp_list);
+ 			count -= nr_pages;
+ 			pcp->count -= nr_pages;
++			if (!order)
++				order0_provenance_pcp_drain(zone, mt, nr_pages);
+ 
+ 			__free_one_page(page, pfn, zone, order, mt, FPI_NONE);
+ 			trace_mm_page_pcpu_drain(page, order, mt);
+@@ -1850,6 +1853,7 @@ inline void post_alloc_hook(struct page *page, unsigned int order,
+ 	set_page_owner(page, order, gfp_flags);
+ 	page_table_check_alloc(page, order);
+ 	pgalloc_tag_add(page, current, 1 << order);
++	order0_provenance_prepare_alloc(page, order);
+ }
+ 
+ static void prep_new_page(struct page *page, unsigned int order, gfp_t gfp_flags,
+@@ -2833,6 +2837,9 @@ static void free_frozen_page_commit(struct zone *zone,
+ 	pindex = order_to_pindex(migratetype, order);
+ 	list_add(&page->pcp_list, &pcp->lists[pindex]);
+ 	pcp->count += 1 << order;
++	if (!order)
++		order0_provenance_pcp_free(zone,
++			get_pfnblock_migratetype(page, page_to_pfn(page)), 1);
+ 
+ 	batch = READ_ONCE(pcp->batch);
+ 	/*
+@@ -3272,6 +3279,14 @@ struct page *__rmqueue_pcplist(struct zone *zone, unsigned int order,
+ 					migratetype, alloc_flags);
+ 
+ 			pcp->count += alloced << order;
++			if (!order) {
++				struct page *pcp_page;
++
++				list_for_each_entry(pcp_page, list, pcp_list)
++					order0_provenance_pcp_refill(zone,
++						get_pfnblock_migratetype(pcp_page,
++							page_to_pfn(pcp_page)), 1);
++			}
+ 			if (unlikely(list_empty(list)))
+ 				return NULL;
+ 		}
+@@ -3279,6 +3294,9 @@ struct page *__rmqueue_pcplist(struct zone *zone, unsigned int order,
+ 		page = list_first_entry(list, struct page, pcp_list);
+ 		list_del(&page->pcp_list);
+ 		pcp->count -= 1 << order;
++		if (!order)
++			order0_provenance_pcp_alloc(zone,
++				get_pfnblock_migratetype(page, page_to_pfn(page)), 1);
+ 	} while (check_new_pages(page, order));
+ 
+ 	return page;
+-- 
+2.43.0
+

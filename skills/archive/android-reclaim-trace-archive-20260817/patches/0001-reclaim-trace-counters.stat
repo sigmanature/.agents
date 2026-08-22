@@ -1,0 +1,7 @@
+ include/linux/vmstat.h |    1 
+ mm/swap.c              |   14 +++++
+ mm/vmscan.c            |  149 +++++++++++++++++++++++++++++++++++++++++-------
+ 3 files changed, 142 insertions(+), 22 deletions(-)
+1	0	include/linux/vmstat.h
+14	0	mm/swap.c
+127	22	mm/vmscan.c

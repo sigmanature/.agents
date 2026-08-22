@@ -1,9 +1,19 @@
 import { z } from "zod"
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, writeFileSync, appendFileSync } from "node:fs"
 import { homedir } from "node:os"
 import path from "node:path"
 
 const DEFAULT_CONFIG_PATH = path.join(homedir(), ".opencode", "hot-hooks.json")
+const HOOK_LAYER_LOG = path.join(homedir(), ".agents", "hooks", "hook-layer.log")
+
+function hookLog(scope: string, message: string) {
+  const line = `[${new Date().toISOString()}][shim:${scope}] ${message}\n`
+  try {
+    appendFileSync(HOOK_LAYER_LOG, line)
+  } catch {
+    // 日志失败不影响 hook 主流程
+  }
+}
 
 type HotHookEntry = {
   id: string
@@ -107,13 +117,24 @@ async function runHooks(
 ) {
   const config = readConfig(configPath)
   const entries = config.hooks?.[hookName]
-  if (!entries || entries.length === 0) return
+  if (!entries || entries.length === 0) {
+    hookLog(hookName, "triggered, but NO entries configured in hot-hooks.json")
+    return
+  }
+  hookLog(hookName, `triggered, ${entries.length} configured entries`)
 
   const once: string[] = []
   for (const entry of entries) {
-    if (entry.enabled === false) continue
-    if (!matchFilter(entry, ctx)) continue
+    if (entry.enabled === false) {
+      hookLog(hookName, `entry "${entry.id}" skipped (disabled)`)
+      continue
+    }
+    if (!matchFilter(entry, ctx)) {
+      hookLog(hookName, `entry "${entry.id}" skipped (match filter failed)`)
+      continue
+    }
 
+    const started = Date.now()
     try {
       const env = { ...process.env, ...buildEnv(ctx) }
       let result = ""
@@ -121,10 +142,15 @@ async function runHooks(
         const output = await $`bash -c ${entry.command}`.env(env).quiet().nothrow()
         result = output.text().trim()
       }
+      hookLog(hookName, `entry "${entry.id}" executed in ${Date.now() - started}ms, output=${result.length}B`)
       callbacks?.onMutate?.(result)
-      if (checkDeny(result)) callbacks?.onDeny?.()
+      if (checkDeny(result)) {
+        hookLog(hookName, `entry "${entry.id}" DENIED`)
+        callbacks?.onDeny?.()
+      }
       if (entry.once) once.push(entry.id)
     } catch (e) {
+      hookLog(hookName, `entry "${entry.id}" FAILED: ${e}`)
       console.error(`[hot-hook-shim] hook "${entry.id}" failed:`, e)
     }
   }
