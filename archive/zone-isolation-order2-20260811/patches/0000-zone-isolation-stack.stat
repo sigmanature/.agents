@@ -1,0 +1,50 @@
+507a94fc9eb1 x86: add Cuttlefish DMA32 capacity limit
+
+ arch/x86/mm/init.c | 23 ++++++++++++++++++++++-
+ 1 file changed, 22 insertions(+), 1 deletion(-)
+
+a0d0aff957e4 mm: add order-aware Cuttlefish DMA32 policy
+
+ mm/page_alloc.c | 65 +++++++++++++++++++++++++++++++++++++++++++++++----------
+ 1 file changed, 54 insertions(+), 11 deletions(-)
+
+d2e5eb7f7cf0 mm: add Cuttlefish Normal-zone watermark override
+
+ mm/page_alloc.c | 75 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 75 insertions(+)
+
+656a1bb7fb7b Revert "mm: add order-aware Cuttlefish DMA32 policy"
+
+ mm/page_alloc.c | 65 ++++++++++-----------------------------------------------
+ 1 file changed, 11 insertions(+), 54 deletions(-)
+
+8e68d3d0ce61 mm: separate order-0 and order-2 to different zones
+
+ include/linux/gfp.h | 25 +++++++++++++++++++++++++
+ mm/compaction.c     |  9 +++++++++
+ mm/page_alloc.c     | 17 +++++++++++++++--
+ mm/vmscan.c         | 15 ++++++++++++---
+ 4 files changed, 61 insertions(+), 5 deletions(-)
+
+61eea8e14e82 mm: gate order zone isolation with boot parameter
+
+ include/linux/gfp.h | 11 +++++++++++
+ mm/compaction.c     |  9 ++++++---
+ mm/page_alloc.c     | 27 +++++++++++++++++++++++++--
+ mm/vmscan.c         |  6 ++++--
+ 4 files changed, 46 insertions(+), 7 deletions(-)
+
+3c0af37c170b mm: combine DMA32 order-0 allocation with zone balancing
+
+ include/linux/gfp.h | 28 --------------------------
+ mm/compaction.c     | 12 -----------
+ mm/page_alloc.c     | 57 ++++++++++++++++++++++++++++-------------------------
+ mm/vmscan.c         | 12 ++++-------
+ 4 files changed, 34 insertions(+), 75 deletions(-)
+
+f93ba2dabeb7 mm: remove per-zone order2 trace context from pgdat_balanced
+
+ include/trace/events/vmscan.h | 50 ---------------------------------
+ mm/vmscan.c                   | 64 ++++++-------------------------------------
+ 2 files changed, 9 insertions(+), 105 deletions(-)
+

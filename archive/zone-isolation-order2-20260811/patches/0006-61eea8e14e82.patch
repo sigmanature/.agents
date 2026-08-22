@@ -1,0 +1,160 @@
+From 61eea8e14e82d1f5c837c1b8ce437df5d96ebcfb Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Mon, 3 Aug 2026 21:22:51 +0800
+Subject: [PATCH] mm: gate order zone isolation with boot parameter
+
+Keep the order-0/order-2 zone-isolation policy disabled by default. Enable it only with order0_order2_zone_isolation=1 on the kernel command line.
+
+Use a static key so disabled builds retain the false branch at each hot policy check.
+
+Change-Id: I61c8659834bd64415bd09a8f1ccd4e237aa765ea
+---
+ include/linux/gfp.h | 11 +++++++++++
+ mm/compaction.c     |  9 ++++++---
+ mm/page_alloc.c     | 27 +++++++++++++++++++++++++--
+ mm/vmscan.c         |  6 ++++--
+ 4 files changed, 46 insertions(+), 7 deletions(-)
+
+diff --git a/include/linux/gfp.h b/include/linux/gfp.h
+index 82ce9aa34e7f..d703efa18c19 100644
+--- a/include/linux/gfp.h
++++ b/include/linux/gfp.h
+@@ -4,6 +4,7 @@
+ 
+ #include <linux/gfp_types.h>
+ 
++#include <linux/jump_label.h>
+ #include <linux/mmzone.h>
+ #include <linux/topology.h>
+ #include <linux/alloc_tag.h>
+@@ -160,6 +161,13 @@ static inline enum zone_type gfp_zone(gfp_t flags)
+ 	return z;
+ }
+ 
++DECLARE_STATIC_KEY_FALSE(order0_order2_zone_isolation_key);
++
++static inline bool order0_order2_zone_isolation_enabled(void)
++{
++	return static_branch_unlikely(&order0_order2_zone_isolation_key);
++}
++
+ /**
+  * gfp_order_zone - determine the target zone based on allocation order
+  * @flags: gfp flags
+@@ -174,6 +182,9 @@ static inline enum zone_type gfp_order_zone(gfp_t flags, int order)
+ {
+ 	enum zone_type z = gfp_zone(flags);
+ 
++	if (!order0_order2_zone_isolation_enabled())
++		return z;
++
+ 	if (!(flags & __GFP_MOVABLE))
+ 		return z;
+ 
+diff --git a/mm/compaction.c b/mm/compaction.c
+index 60b6a55cb120..38a7ce32af7b 100644
+--- a/mm/compaction.c
++++ b/mm/compaction.c
+@@ -2838,7 +2838,8 @@ enum compact_result try_to_compact_pages(gfp_t gfp_mask, unsigned int order,
+ 			!__cpuset_zone_allowed(zone, gfp_mask))
+ 				continue;
+ 
+-		if (zone_idx(zone) == ZONE_NORMAL)
++		if (order0_order2_zone_isolation_enabled() &&
++		    zone_idx(zone) == ZONE_NORMAL)
+ 			continue;
+ 
+ 		if (prio > MIN_COMPACT_PRIORITY
+@@ -2918,7 +2919,8 @@ static int compact_node(pg_data_t *pgdat, bool proactive)
+ 		if (fatal_signal_pending(current))
+ 			return -EINTR;
+ 
+-		if (zone_idx(zone) == ZONE_NORMAL)
++		if (order0_order2_zone_isolation_enabled() &&
++		    zone_idx(zone) == ZONE_NORMAL)
+ 			continue;
+ 
+ 		cc.zone = zone;
+@@ -3051,7 +3053,8 @@ static bool kcompactd_node_suitable(pg_data_t *pgdat)
+ 		if (!populated_zone(zone))
+ 			continue;
+ 
+-		if (zone_idx(zone) == ZONE_NORMAL)
++		if (order0_order2_zone_isolation_enabled() &&
++		    zone_idx(zone) == ZONE_NORMAL)
+ 			continue;
+ 
+ 		ret = compaction_suit_allocation_order(zone,
+diff --git a/mm/page_alloc.c b/mm/page_alloc.c
+index 5fab8577feeb..b74ebe1a6c78 100644
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -68,6 +68,27 @@
+ /* Proactive kswapd wakeup threshold for order-2 (defined in mm/vmscan.c). */
+ extern int kswapd_order2_wakeup_threshold;
+ 
++DEFINE_STATIC_KEY_FALSE(order0_order2_zone_isolation_key);
++
++static int __init order0_order2_zone_isolation_setup(char *str)
++{
++	bool enabled;
++	int ret;
++
++	ret = kstrtobool(str, &enabled);
++	if (ret)
++		return ret;
++
++	if (enabled) {
++		static_branch_enable(&order0_order2_zone_isolation_key);
++		pr_info("order0_order2_zone_isolation enabled\n");
++	}
++
++	return 0;
++}
++early_param("order0_order2_zone_isolation",
++	    order0_order2_zone_isolation_setup);
++
+ /* Free Page Internal flags: for internal, non-pcp variants of free_pages(). */
+ typedef int __bitwise fpi_t;
+ 
+@@ -948,7 +969,8 @@ buddy_merge_likely(unsigned long pfn, unsigned long buddy_pfn,
+ 
+ static inline unsigned int zone_max_order(struct zone *zone)
+ {
+-	if (zone_idx(zone) == ZONE_NORMAL)
++	if (order0_order2_zone_isolation_enabled() &&
++	    zone_idx(zone) == ZONE_NORMAL)
+ 		return 2;
+ 
+ 	return MAX_PAGE_ORDER;
+@@ -3829,7 +3851,8 @@ get_page_from_freelist_raw(gfp_t gfp_mask, unsigned int order, int alloc_flags,
+ 		struct page *page;
+ 		unsigned long mark;
+ 
+-		if ((gfp_mask & __GFP_MOVABLE) &&
++		if (order0_order2_zone_isolation_enabled() &&
++		    (gfp_mask & __GFP_MOVABLE) &&
+ 		    ((order == 0 && zone_idx(zone) != ZONE_DMA32) ||
+ 		     (order >= 2 && zone_idx(zone) != ZONE_NORMAL)))
+ 			continue;
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index 1c17fa7890bb..f8edc73a8972 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -7271,9 +7271,11 @@ static bool pgdat_balanced(pg_data_t *pgdat, int order, int highest_zoneidx,
+ 		unsigned long free_pages;
+ 		unsigned long free_order2;
+ 
+-		if (order == 0 && zone_idx(zone) != ZONE_DMA32)
++		if (order0_order2_zone_isolation_enabled() &&
++		    order == 0 && zone_idx(zone) != ZONE_DMA32)
+ 			continue;
+-		if (order >= 2 && zone_idx(zone) != ZONE_NORMAL)
++		if (order0_order2_zone_isolation_enabled() &&
++		    order >= 2 && zone_idx(zone) != ZONE_NORMAL)
+ 			continue;
+ 
+ 		if (sysctl_numa_balancing_mode & NUMA_BALANCING_MEMORY_TIERING)
+-- 
+2.43.0
+

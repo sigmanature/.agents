@@ -1,0 +1,127 @@
+From d2e5eb7f7cf0dac006bd00793ae45243a9d0859d Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Mon, 3 Aug 2026 17:03:47 +0800
+Subject: [PATCH] mm: add Cuttlefish Normal-zone watermark override
+
+Change-Id: I075d4095b15fdaa3feee1c26fb9d075f98f9b736
+---
+ mm/page_alloc.c | 75 +++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 75 insertions(+)
+
+diff --git a/mm/page_alloc.c b/mm/page_alloc.c
+index ebadf336ed9e..bbc5c1f7e7d4 100644
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -315,6 +315,7 @@ int min_free_kbytes = 1024;
+ int user_min_free_kbytes = -1;
+ static int watermark_boost_factor __read_mostly = 15000;
+ static int watermark_scale_factor = 10;
++static atomic64_t cuttlefish_normal_wmark_low_high_kbytes = ATOMIC64_INIT(0);
+ int defrag_mode;
+ 
+ /* movable_zone is the "real" zone pages in ZONE_MOVABLE are taken from */
+@@ -6489,6 +6490,11 @@ static void __setup_per_zone_wmarks(void)
+ 
+ 	for_each_zone(zone) {
+ 		u64 tmp;
++		u64 normal_wmark_targets;
++		unsigned long normal_low_kbytes;
++		unsigned long normal_high_kbytes;
++		unsigned long normal_low_pages;
++		unsigned long normal_high_pages;
+ 
+ 		spin_lock_irqsave(&zone->lock, flags);
+ 		tmp = (u64)pages_min * zone_managed_pages(zone);
+@@ -6529,6 +6535,21 @@ static void __setup_per_zone_wmarks(void)
+ 		zone->_watermark[WMARK_LOW]  = min_wmark_pages(zone) + tmp;
+ 		zone->_watermark[WMARK_HIGH] = low_wmark_pages(zone) + tmp;
+ 		zone->_watermark[WMARK_PROMO] = high_wmark_pages(zone) + tmp;
++
++		normal_wmark_targets = atomic64_read(
++			&cuttlefish_normal_wmark_low_high_kbytes);
++		normal_low_kbytes = lower_32_bits(normal_wmark_targets);
++		normal_high_kbytes = upper_32_bits(normal_wmark_targets);
++		normal_low_pages = normal_low_kbytes >> (PAGE_SHIFT - 10);
++		normal_high_pages = normal_high_kbytes >> (PAGE_SHIFT - 10);
++		if (zone_idx(zone) == ZONE_NORMAL && normal_low_pages &&
++		    normal_high_pages > normal_low_pages &&
++		    normal_low_pages > min_wmark_pages(zone) &&
++		    normal_high_pages < zone_managed_pages(zone)) {
++			zone->_watermark[WMARK_LOW] = normal_low_pages;
++			zone->_watermark[WMARK_HIGH] = normal_high_pages;
++			zone->_watermark[WMARK_PROMO] = normal_high_pages + tmp;
++		}
+ 		trace_mm_setup_per_zone_wmarks(zone);
+ 
+ 		spin_unlock_irqrestore(&zone->lock, flags);
+@@ -6656,6 +6677,53 @@ static int watermark_scale_factor_sysctl_handler(const struct ctl_table *table,
+ 	return 0;
+ }
+ 
++static int cuttlefish_normal_wmark_sysctl_handler(const struct ctl_table *table,
++		int write, void *buffer, size_t *length, loff_t *ppos)
++{
++	struct ctl_table table_copy = *table;
++	struct zone *zone;
++	unsigned long targets[2];
++	unsigned long low_pages;
++	unsigned long high_pages;
++	u64 current_targets;
++	bool found_normal = false;
++	int rc;
++
++	current_targets = atomic64_read(&cuttlefish_normal_wmark_low_high_kbytes);
++	targets[0] = lower_32_bits(current_targets);
++	targets[1] = upper_32_bits(current_targets);
++	table_copy.data = targets;
++	rc = proc_doulongvec_minmax(&table_copy, write, buffer, length, ppos);
++	if (rc || !write)
++		return rc;
++
++	if (!targets[0] && !targets[1])
++		goto apply;
++	if (!targets[0] || !targets[1] || targets[0] >= targets[1] ||
++	    targets[0] & ((PAGE_SIZE >> 10) - 1) ||
++	    targets[1] & ((PAGE_SIZE >> 10) - 1))
++		return -EINVAL;
++
++	low_pages = targets[0] >> (PAGE_SHIFT - 10);
++	high_pages = targets[1] >> (PAGE_SHIFT - 10);
++	for_each_populated_zone(zone) {
++		if (zone_idx(zone) != ZONE_NORMAL)
++			continue;
++		found_normal = true;
++		if (low_pages <= min_wmark_pages(zone) ||
++		    high_pages >= zone_managed_pages(zone))
++			return -EINVAL;
++	}
++	if (!found_normal)
++		return -ENODEV;
++
++apply:
++	atomic64_set(&cuttlefish_normal_wmark_low_high_kbytes,
++		((u64)targets[1] << 32) | targets[0]);
++	setup_per_zone_wmarks();
++	return 0;
++}
++
+ #ifdef CONFIG_NUMA
+ static void setup_min_unmapped_ratio(void)
+ {
+@@ -6802,6 +6870,13 @@ static const struct ctl_table page_alloc_sysctl_table[] = {
+ 		.extra1		= SYSCTL_ONE,
+ 		.extra2		= SYSCTL_THREE_THOUSAND,
+ 	},
++	{
++		.procname	= "cuttlefish_normal_wmark_low_high_kbytes",
++		.data		= &cuttlefish_normal_wmark_low_high_kbytes,
++		.maxlen		= sizeof(unsigned long) * 2,
++		.mode		= 0644,
++		.proc_handler	= cuttlefish_normal_wmark_sysctl_handler,
++	},
+ 	{
+ 		.procname	= "defrag_mode",
+ 		.data		= &defrag_mode,
+-- 
+2.43.0
+

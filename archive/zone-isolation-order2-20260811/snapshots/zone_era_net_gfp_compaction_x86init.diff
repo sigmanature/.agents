@@ -1,0 +1,26 @@
+diff --git a/include/linux/gfp.h b/include/linux/gfp.h
+index 623bee335383..34f4498aeda2 100644
+--- a/include/linux/gfp.h
++++ b/include/linux/gfp.h
+@@ -4,6 +4,7 @@
+ 
+ #include <linux/gfp_types.h>
+ 
++#include <linux/jump_label.h>
+ #include <linux/mmzone.h>
+ #include <linux/topology.h>
+ #include <linux/alloc_tag.h>
+@@ -160,6 +161,13 @@ static inline enum zone_type gfp_zone(gfp_t flags)
+ 	return z;
+ }
+ 
++DECLARE_STATIC_KEY_FALSE(order0_order2_zone_isolation_key);
++
++static inline bool order0_order2_zone_isolation_enabled(void)
++{
++	return static_branch_unlikely(&order0_order2_zone_isolation_key);
++}
++
+ /*
+  * There is only one page-allocator function, and two main namespaces to
+  * it. The alloc_page*() variants return 'struct page *' and as such

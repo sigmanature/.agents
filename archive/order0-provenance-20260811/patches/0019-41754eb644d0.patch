@@ -1,0 +1,191 @@
+From 41754eb644d0dec4486dfa549c3908b7e4ed5c8f Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 01:23:12 +0800
+Subject: [PATCH] mm: count order-0 pages in PCP lists
+
+Change-Id: Ibb4fb7cab30bd19defb1a9cfca48d6f752d06f0c
+---
+ include/linux/mmzone.h            |  1 +
+ include/linux/order0_provenance.h | 14 +++++++++++++
+ mm/order0_provenance.c            | 33 +++++++++++++++++++++++++++++++
+ mm/page_alloc.c                   | 14 ++++++++++---
+ mm/vmstat.c                       |  4 ++++
+ 5 files changed, 63 insertions(+), 3 deletions(-)
+
+diff --git a/include/linux/mmzone.h b/include/linux/mmzone.h
+index 35920b7ba9c5..b84db4f188d6 100644
+--- a/include/linux/mmzone.h
++++ b/include/linux/mmzone.h
+@@ -747,6 +747,7 @@ enum zone_watermarks {
+ struct per_cpu_pages {
+ 	spinlock_t lock;	/* Protects lists field */
+ 	int count;		/* number of pages in the list */
++	int order0_count;	/* number of order-0 pages in the lists */
+ 	int high;		/* high watermark, emptying needed */
+ 	int high_min;		/* min high watermark */
+ 	int high_max;		/* max high watermark */
+diff --git a/include/linux/order0_provenance.h b/include/linux/order0_provenance.h
+index c27c58063d64..300f312626d3 100644
+--- a/include/linux/order0_provenance.h
++++ b/include/linux/order0_provenance.h
+@@ -7,6 +7,7 @@
+ struct folio;
+ struct page;
+ struct page_ext_operations;
++struct pglist_data;
+ struct seq_file;
+ struct zone;
+ 
+@@ -68,6 +69,8 @@ void order0_provenance_pcp_alloc(struct zone *zone, int migratetype,
+ 				 unsigned long nr_pages);
+ void order0_provenance_pcp_drain(struct zone *zone, int migratetype,
+ 				 unsigned long nr_pages);
++unsigned long order0_provenance_pcp_order0_node(struct pglist_data *pgdat);
++unsigned long order0_provenance_pcp_order0_total(void);
+ void order0_provenance_vmstat_show(struct seq_file *m);
+ #else
+ static inline void order0_provenance_prepare_alloc(struct page *page,
+@@ -140,6 +143,17 @@ static inline void order0_provenance_pcp_drain(struct zone *zone,
+ {
+ }
+ 
++static inline unsigned long
++order0_provenance_pcp_order0_node(struct pglist_data *pgdat)
++{
++	return 0;
++}
++
++static inline unsigned long order0_provenance_pcp_order0_total(void)
++{
++	return 0;
++}
++
+ static inline void order0_provenance_vmstat_show(struct seq_file *m)
+ {
+ }
+diff --git a/mm/order0_provenance.c b/mm/order0_provenance.c
+index 51a19250bd6a..210fbb644041 100644
+--- a/mm/order0_provenance.c
++++ b/mm/order0_provenance.c
+@@ -529,6 +529,39 @@ void order0_provenance_pcp_drain(struct zone *zone, int migratetype,
+ 	order0_pcp_account(zone, migratetype, nr_pages, -nr_pages, ORDER0_PCP_DRAIN);
+ }
+ 
++unsigned long order0_provenance_pcp_order0_node(struct pglist_data *pgdat)
++{
++	unsigned long total = 0;
++	int zoneid, cpu;
++
++	for (zoneid = 0; zoneid < MAX_NR_ZONES; zoneid++) {
++		struct zone *zone = &pgdat->node_zones[zoneid];
++
++		if (!populated_zone(zone))
++			continue;
++
++		for_each_possible_cpu(cpu) {
++			struct per_cpu_pages *pcp;
++
++			pcp = per_cpu_ptr(zone->per_cpu_pageset, cpu);
++			total += data_race(READ_ONCE(pcp->order0_count));
++		}
++	}
++
++	return total;
++}
++
++unsigned long order0_provenance_pcp_order0_total(void)
++{
++	unsigned long total = 0;
++	pg_data_t *pgdat;
++
++	for_each_online_pgdat(pgdat)
++		total += order0_provenance_pcp_order0_node(pgdat);
++
++	return total;
++}
++
+ static unsigned long order0_counter_sum(enum order0_counter counter)
+ {
+ 	unsigned long total = 0;
+diff --git a/mm/page_alloc.c b/mm/page_alloc.c
+index 165ee745d5ee..733569503083 100644
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -1524,8 +1524,10 @@ static void free_pcppages_bulk(struct zone *zone, int count,
+ 			list_del(&page->pcp_list);
+ 			count -= nr_pages;
+ 			pcp->count -= nr_pages;
+-			if (!order)
++			if (!order) {
++				pcp->order0_count--;
+ 				order0_provenance_pcp_drain(zone, mt, nr_pages);
++			}
+ 
+ 			__free_one_page(page, pfn, zone, order, mt, FPI_NONE);
+ 			trace_mm_page_pcpu_drain(page, order, mt);
+@@ -2893,9 +2895,11 @@ static void free_frozen_page_commit(struct zone *zone,
+ 	pindex = order_to_pindex(migratetype, order);
+ 	list_add(&page->pcp_list, &pcp->lists[pindex]);
+ 	pcp->count += 1 << order;
+-	if (!order)
++	if (!order) {
++		pcp->order0_count++;
+ 		order0_provenance_pcp_free(zone,
+ 			get_pfnblock_migratetype(page, page_to_pfn(page)), 1);
++	}
+ 
+ 	batch = READ_ONCE(pcp->batch);
+ 	/*
+@@ -3338,6 +3342,8 @@ struct page *__rmqueue_pcplist(struct zone *zone, unsigned int order,
+ 			if (!order) {
+ 				struct page *pcp_page;
+ 
++				pcp->order0_count += alloced;
++
+ 				list_for_each_entry(pcp_page, list, pcp_list)
+ 					order0_provenance_pcp_refill(zone,
+ 						get_pfnblock_migratetype(pcp_page,
+@@ -3350,9 +3356,11 @@ struct page *__rmqueue_pcplist(struct zone *zone, unsigned int order,
+ 		page = list_first_entry(list, struct page, pcp_list);
+ 		list_del(&page->pcp_list);
+ 		pcp->count -= 1 << order;
+-		if (!order)
++		if (!order) {
++			pcp->order0_count--;
+ 			order0_provenance_pcp_alloc(zone,
+ 				get_pfnblock_migratetype(page, page_to_pfn(page)), 1);
++		}
+ 	} while (check_new_pages(page, order));
+ 
+ 	return page;
+diff --git a/mm/vmstat.c b/mm/vmstat.c
+index 2cdb82fbada1..74bd75ac8cb8 100644
+--- a/mm/vmstat.c
++++ b/mm/vmstat.c
+@@ -1942,12 +1942,14 @@ static void zoneinfo_show_print(struct seq_file *m, pg_data_t *pgdat,
+ 		seq_printf(m,
+ 			   "\n    cpu: %i"
+ 			   "\n              count:    %i"
++			   "\n              order0:   %i"
+ 			   "\n              high:     %i"
+ 			   "\n              batch:    %i"
+ 			   "\n              high_min: %i"
+ 			   "\n              high_max: %i",
+ 			   i,
+ 			   pcp->count,
++			   pcp->order0_count,
+ 			   pcp->high,
+ 			   pcp->batch,
+ 			   pcp->high_min,
+@@ -2062,6 +2064,8 @@ static int vmstat_show(struct seq_file *m, void *arg)
+ 		 * breaking userspace which might depend on them being present.
+ 		 */
+ 		seq_puts(m, "nr_unstable 0\n");
++		seq_printf(m, "nr_pcp_order0_total %lu\n",
++			   order0_provenance_pcp_order0_total());
+ 		order0_provenance_vmstat_show(m);
+ 	}
+ 	return 0;
+-- 
+2.43.0
+

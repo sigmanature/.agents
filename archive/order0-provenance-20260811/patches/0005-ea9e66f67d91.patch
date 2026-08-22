@@ -1,0 +1,49 @@
+From ea9e66f67d917b0814db9e8bd6b2dec180b687e5 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Mon, 3 Aug 2026 16:57:15 +0800
+Subject: [PATCH] fs: tag order-0 pipe buffer allocations
+
+Change-Id: Ibd538a8991a5ccb7906f02edf65c86b66cfcfff4
+---
+ fs/pipe.c | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/fs/pipe.c b/fs/pipe.c
+index 2d0fed2ecbfd..6b90b9273117 100644
+--- a/fs/pipe.c
++++ b/fs/pipe.c
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include <linux/mm.h>
++#include <linux/order0_provenance.h>
+ #include <linux/file.h>
+ #include <linux/poll.h>
+ #include <linux/slab.h>
+@@ -113,15 +114,21 @@ void pipe_double_lock(struct pipe_inode_info *pipe1,
+ 
+ static struct page *anon_pipe_get_page(struct pipe_inode_info *pipe)
+ {
++	struct page *page;
++
+ 	for (int i = 0; i < ARRAY_SIZE(pipe->tmp_page); i++) {
+ 		if (pipe->tmp_page[i]) {
+-			struct page *page = pipe->tmp_page[i];
++			page = pipe->tmp_page[i];
+ 			pipe->tmp_page[i] = NULL;
+ 			return page;
+ 		}
+ 	}
+ 
+-	return alloc_page(GFP_HIGHUSER | __GFP_ACCOUNT);
++	page = alloc_page(GFP_HIGHUSER | __GFP_ACCOUNT);
++	if (page)
++		order0_provenance_record_root(page_folio(page),
++					      ORDER0_SOURCE_PIPE_BUFFER);
++	return page;
+ }
+ 
+ static void anon_pipe_put_page(struct pipe_inode_info *pipe,
+-- 
+2.43.0
+
