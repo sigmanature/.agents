@@ -1,0 +1,27 @@
+From ed05c01e9f31f589f0edd88bb1f39b7b3c624adb Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 04:46:38 +0800
+Subject: [PATCH] mm: attribute CMA order-0 pages
+
+Change-Id: If55dc311a912f29126501cb29eb52fa3c2e3e947
+---
+ mm/page_alloc.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/mm/page_alloc.c b/mm/page_alloc.c
+index 733569503083..b19de52ee8ae 100644
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -7067,6 +7067,9 @@ static void split_free_pages(struct list_head *list, gfp_t gfp_mask)
+ 			int i;
+ 
+ 			post_alloc_hook(page, order, gfp_mask);
++			if (!order)
++				order0_provenance_record_root(page_folio(page),
++						ORDER0_SOURCE_CMA_CONTIG);
+ 			set_page_refcounted(page);
+ 			if (!order)
+ 				continue;
+-- 
+2.43.0
+

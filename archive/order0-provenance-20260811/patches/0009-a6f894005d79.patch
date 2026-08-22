@@ -1,0 +1,61 @@
+From a6f894005d79b8eb91392222fa014eb63a2aaa4d Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 00:48:14 +0800
+Subject: [PATCH] fs: attribute splice order-0 pages
+
+Change-Id: I2c53f366ac0cf0d5347423852d0b9c0307820a9b
+---
+ fs/splice.c                       | 4 ++++
+ include/linux/order0_provenance.h | 1 +
+ mm/order0_provenance.c            | 1 +
+ 3 files changed, 6 insertions(+)
+
+diff --git a/fs/splice.c b/fs/splice.c
+index d338fe56b50b..df2c611d1a8f 100644
+--- a/fs/splice.c
++++ b/fs/splice.c
+@@ -34,6 +34,7 @@
+ #include <linux/security.h>
+ #include <linux/gfp.h>
+ #include <linux/net.h>
++#include <linux/order0_provenance.h>
+ #include <linux/socket.h>
+ #include <linux/sched/signal.h>
+ 
+@@ -345,6 +346,9 @@ ssize_t copy_splice_read(struct file *in, loff_t *ppos,
+ 		kfree(bv);
+ 		return -ENOMEM;
+ 	}
++	for (i = 0; i < npages; i++)
++		order0_provenance_record_root(page_folio(pages[i]),
++					      ORDER0_SOURCE_SPLICE);
+ 
+ 	remain = len = min_t(size_t, len, npages * PAGE_SIZE);
+ 
+diff --git a/include/linux/order0_provenance.h b/include/linux/order0_provenance.h
+index 13051dd16a79..65a3635ab338 100644
+--- a/include/linux/order0_provenance.h
++++ b/include/linux/order0_provenance.h
+@@ -28,6 +28,7 @@ enum order0_alloc_source {
+ 	ORDER0_SOURCE_SLAB,
+ 	ORDER0_SOURCE_ZSMALLOC,
+ 	ORDER0_SOURCE_PAGE_FRAG,
++	ORDER0_SOURCE_SPLICE,
+ 	ORDER0_SOURCE_NR,
+ };
+ 
+diff --git a/mm/order0_provenance.c b/mm/order0_provenance.c
+index f9e40fdfe416..ff10250837ef 100644
+--- a/mm/order0_provenance.c
++++ b/mm/order0_provenance.c
+@@ -91,6 +91,7 @@ static const char * const order0_source_names[ORDER0_SOURCE_NR] = {
+ 	[ORDER0_SOURCE_SLAB] = "slab",
+ 	[ORDER0_SOURCE_ZSMALLOC] = "zsmalloc",
+ 	[ORDER0_SOURCE_PAGE_FRAG] = "page_frag",
++	[ORDER0_SOURCE_SPLICE] = "splice",
+ };
+ 
+ static const char * const order0_pcp_flow_names[ORDER0_PCP_FLOW_NR] = {
+-- 
+2.43.0
+

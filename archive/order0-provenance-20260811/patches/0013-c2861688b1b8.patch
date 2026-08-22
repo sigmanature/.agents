@@ -1,0 +1,126 @@
+From c2861688b1b85a69999bd139fa83da43836ff42b Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 01:10:34 +0800
+Subject: [PATCH] mm: preserve order-0 provenance across migration
+
+Change-Id: I99a6632e0fe16d9cccae7c22d0a5f05b9db94ca6
+---
+ include/linux/order0_provenance.h |  9 +++++++++
+ mm/migrate.c                      |  9 ++++++++-
+ mm/order0_provenance.c            | 32 +++++++++++++++++++++++++++++++
+ 3 files changed, 49 insertions(+), 1 deletion(-)
+
+diff --git a/include/linux/order0_provenance.h b/include/linux/order0_provenance.h
+index b27492dc0c24..b08219a57d2c 100644
+--- a/include/linux/order0_provenance.h
++++ b/include/linux/order0_provenance.h
+@@ -27,6 +27,7 @@ enum order0_alloc_source {
+ 	ORDER0_SOURCE_PIPE_BUFFER,
+ 	ORDER0_SOURCE_SLAB,
+ 	ORDER0_SOURCE_ZSMALLOC,
++	ORDER0_SOURCE_MIGRATION,
+ 	ORDER0_SOURCE_PAGE_FRAG,
+ 	ORDER0_SOURCE_SPLICE,
+ 	ORDER0_SOURCE_KSM,
+@@ -41,6 +42,8 @@ extern struct page_ext_operations order0_provenance_ops;
+ void order0_provenance_prepare_alloc(struct page *page, unsigned int order);
+ void order0_provenance_record_root(struct folio *folio,
+ 				    enum order0_alloc_source source);
++void order0_provenance_record_migration(struct folio *new_folio,
++					const struct folio *old_folio);
+ void order0_provenance_record_cow(struct folio *new_folio,
+ 				   const struct folio *old_folio,
+ 				   enum order0_alloc_source fallback_source);
+@@ -71,6 +74,12 @@ static inline void order0_provenance_record_root(struct folio *folio,
+ {
+ }
+ 
++static inline void
++order0_provenance_record_migration(struct folio *new_folio,
++					const struct folio *old_folio)
++{
++}
++
+ static inline void order0_provenance_record_cow(struct folio *new_folio,
+ 					  const struct folio *old_folio,
+ 					  enum order0_alloc_source fallback_source)
+diff --git a/mm/migrate.c b/mm/migrate.c
+index 8bcb9c0903c7..659fc3989385 100644
+--- a/mm/migrate.c
++++ b/mm/migrate.c
+@@ -14,6 +14,7 @@
+  */
+ 
+ #include <linux/migrate.h>
++#include <linux/order0_provenance.h>
+ #include <linux/export.h>
+ #include <linux/swap.h>
+ #include <linux/huge_mm.h>
+@@ -2196,7 +2197,13 @@ struct folio *alloc_migration_target(struct folio *src, unsigned long private)
+ 	if (is_highmem_idx(zidx) || zidx == ZONE_MOVABLE)
+ 		gfp_mask |= __GFP_HIGHMEM;
+ 
+-	return __folio_alloc(gfp_mask, order, nid, mtc->nmask);
++	{
++		struct folio *dst = __folio_alloc(gfp_mask, order, nid, mtc->nmask);
++
++		if (dst)
++			order0_provenance_record_migration(dst, src);
++		return dst;
++	}
+ }
+ 
+ #ifdef CONFIG_NUMA
+diff --git a/mm/order0_provenance.c b/mm/order0_provenance.c
+index fc34f28a787c..e0af451ecabe 100644
+--- a/mm/order0_provenance.c
++++ b/mm/order0_provenance.c
+@@ -90,6 +90,7 @@ static const char * const order0_source_names[ORDER0_SOURCE_NR] = {
+ 	[ORDER0_SOURCE_PIPE_BUFFER] = "pipe_buffer",
+ 	[ORDER0_SOURCE_SLAB] = "slab",
+ 	[ORDER0_SOURCE_ZSMALLOC] = "zsmalloc",
++	[ORDER0_SOURCE_MIGRATION] = "migration",
+ 	[ORDER0_SOURCE_PAGE_FRAG] = "page_frag",
+ 	[ORDER0_SOURCE_SPLICE] = "splice",
+ 	[ORDER0_SOURCE_KSM] = "ksm",
+@@ -287,6 +288,37 @@ void order0_provenance_record_root(struct folio *folio,
+ }
+ EXPORT_SYMBOL_GPL(order0_provenance_record_root);
+ 
++void order0_provenance_record_migration(struct folio *new_folio,
++					const struct folio *old_folio)
++{
++	struct page_ext *old_page_ext = NULL;
++	struct page_ext *new_page_ext = NULL;
++	struct order0_folio_provenance *old_provenance;
++	struct order0_folio_provenance *new_provenance;
++	enum order0_alloc_source root_source = ORDER0_SOURCE_MIGRATION;
++	u8 cow_depth = 0;
++
++	order0_count_source(new_folio, ORDER0_SOURCE_MIGRATION);
++	old_provenance = old_folio ?
++		order0_folio_provenance_get(old_folio, &old_page_ext) : NULL;
++	if (old_provenance &&
++	    old_provenance->root_source > ORDER0_SOURCE_UNKNOWN &&
++	    old_provenance->root_source < ORDER0_SOURCE_NR) {
++		root_source = old_provenance->root_source;
++		cow_depth = old_provenance->cow_depth;
++	}
++	if (old_page_ext)
++		page_ext_put(old_page_ext);
++
++	new_provenance = order0_folio_provenance_get(new_folio, &new_page_ext);
++	if (!new_provenance)
++		return;
++	new_provenance->root_source = root_source;
++	new_provenance->cow_depth = cow_depth;
++	page_ext_put(new_page_ext);
++}
++EXPORT_SYMBOL_GPL(order0_provenance_record_migration);
++
+ void order0_provenance_record_cow(struct folio *new_folio,
+ 				  const struct folio *old_folio,
+ 				  enum order0_alloc_source fallback_source)
+-- 
+2.43.0
+

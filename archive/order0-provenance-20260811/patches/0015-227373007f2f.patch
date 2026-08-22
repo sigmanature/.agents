@@ -1,0 +1,73 @@
+From 227373007f2f690f4b7a4a8b9300167b1484c0e9 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 01:15:04 +0800
+Subject: [PATCH] mm: attribute swap metadata order-0 pages
+
+Change-Id: I84138f7e2f60f5ad4379aa43a3316d268eb8f4f9
+---
+ include/linux/order0_provenance.h | 1 +
+ mm/order0_provenance.c            | 1 +
+ mm/swapfile.c                     | 8 +++++++-
+ 3 files changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/include/linux/order0_provenance.h b/include/linux/order0_provenance.h
+index ba02a387a79a..e8b441d8bda6 100644
+--- a/include/linux/order0_provenance.h
++++ b/include/linux/order0_provenance.h
+@@ -17,6 +17,7 @@ enum order0_alloc_source {
+ 	ORDER0_SOURCE_ANON_FIRST_FAULT,
+ 	ORDER0_SOURCE_FILECACHE,
+ 	ORDER0_SOURCE_SWAPIN,
++	ORDER0_SOURCE_SWAP_METADATA,
+ 	ORDER0_SOURCE_UFFD_MFILL,
+ 	ORDER0_SOURCE_SHMEM,
+ 	ORDER0_SOURCE_VIRTIO_DRM_SHMEM,
+diff --git a/mm/order0_provenance.c b/mm/order0_provenance.c
+index 8778f3916f0f..6201678842b6 100644
+--- a/mm/order0_provenance.c
++++ b/mm/order0_provenance.c
+@@ -80,6 +80,7 @@ static const char * const order0_source_names[ORDER0_SOURCE_NR] = {
+ 	[ORDER0_SOURCE_ANON_FIRST_FAULT] = "anon_first_fault",
+ 	[ORDER0_SOURCE_FILECACHE] = "filecache",
+ 	[ORDER0_SOURCE_SWAPIN] = "swapin",
++	[ORDER0_SOURCE_SWAP_METADATA] = "swap_metadata",
+ 	[ORDER0_SOURCE_UFFD_MFILL] = "uffd_mfill",
+ 	[ORDER0_SOURCE_SHMEM] = "shmem",
+ 	[ORDER0_SOURCE_VIRTIO_DRM_SHMEM] = "virtio_drm_shmem",
+diff --git a/mm/swapfile.c b/mm/swapfile.c
+index a17bdc2456e9..a9a49c5a7381 100644
+--- a/mm/swapfile.c
++++ b/mm/swapfile.c
+@@ -42,6 +42,7 @@
+ #include <linux/suspend.h>
+ #include <linux/zswap.h>
+ #include <linux/plist.h>
++#include <linux/order0_provenance.h>
+ 
+ #include <asm/tlbflush.h>
+ #include <linux/swapops.h>
+@@ -442,8 +443,10 @@ static struct swap_table *swap_table_alloc(gfp_t gfp)
+ 		return kmem_cache_zalloc(swap_table_cachep, gfp);
+ 
+ 	folio = folio_alloc(gfp | __GFP_ZERO, 0);
+-	if (folio)
++	if (folio) {
++		order0_provenance_record_root(folio, ORDER0_SOURCE_SWAP_METADATA);
+ 		return folio_address(folio);
++	}
+ 	return NULL;
+ }
+ 
+@@ -3854,6 +3857,9 @@ int add_swap_count_continuation(swp_entry_t entry, gfp_t gfp_mask)
+ 	 * for latency not to zero a page while GFP_ATOMIC and holding locks.
+ 	 */
+ 	page = alloc_page(gfp_mask | __GFP_HIGHMEM);
++	if (page)
++		order0_provenance_record_root(page_folio(page),
++					      ORDER0_SOURCE_SWAP_METADATA);
+ 
+ 	si = get_swap_device(entry);
+ 	if (!si) {
+-- 
+2.43.0
+

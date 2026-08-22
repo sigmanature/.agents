@@ -1,0 +1,52 @@
+# SMOKE: order0_fragment_sampler.py vmstat 白名单外部化（表驱动）
+
+- 日期: 2026-08-11
+- 任务: 把硬编码的 vmstat 计数导出白名单改为可从外部配置（CLI/env）驱动，新增内核计数无需改采样器 Python 源码
+- 执行者: 子 agent（build 任务）
+
+## 变更清单
+
+| 步骤 | 结果 |
+|---|---|
+| 1. 备份目标文件 | PASS（`scripts/order0_fragment_sampler.py.bak.1786404655`，28,735 B） |
+| 2. 新增常量 `DEFAULT_VMSTAT_SUBSTRINGS` / `DEFAULT_VMSTAT_PREFIXES`（整理旧硬编码规则） | PASS |
+| 3. 新增 `select_vmstat_keys(vmstat, patterns, mode)`，`flatten_vmstat_keys` 改为其兼容包装 | PASS |
+| 4. 新增 CLI `--vmstat-key-patterns`（可多次/逗号分隔）+ `--vmstat-keys-mode append\|replace`（默认 append） | PASS（`--help` 正常显示） |
+| 5. 环境变量 `VMSTAT_KEY_PATTERNS` 回退（CLI 未给时读取），优先级 cli > env > default | PASS（集成测试验证 source=env 分支） |
+| 6. `write_selected_csv` 接收已解析 patterns/mode；`collect()` 解析并传递 | PASS |
+| 7. toollog：启动 stderr 打印白名单来源/mode/patterns + 首次采样匹配 key 数 | PASS（集成测试断言 stderr 内容） |
+| 8. 新增 `tests/test_vmstat_key_selection.py` | PASS（9 个用例） |
+| 9. mthp SKILL.md 补 PARAMS.md 表驱动映射说明段 + 参数语法说明 | PASS |
+
+## 冒烟验证
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| 语法 | `python3 -c "import ast; ast.parse(...)"` | PASS |
+| 帮助 | `python3 order0_fragment_sampler.py --help` | PASS（exit 0，显示 --vmstat-key-patterns / --vmstat-keys-mode） |
+| 单元测试 | `python3 -m unittest discover`（tests/ 下两个文件） | PASS（12/12：9 新增 + 3 既有 crash_signature，无冲突） |
+| 对拍（合成 vmstat） | 200+ key 假数据：`flatten_vmstat_keys(vm) == select_vmstat_keys(vm, [], "append")` | PASS（逐 key 相等，PER_KEY_EQUAL OK） |
+| 对拍（真实 /proc/vmstat） | 宿主 195 个 key：legacy vs new_default | PASS（逐 key 相等，默认白名单命中 15 个） |
+| 对拍（单元测试固化） | test_regression_equivalent_to_flatten_vmstat_keys | PASS |
+
+## 新参数语法（--help / SKILL.md 已写明）
+
+- `--vmstat-key-patterns P`：可多次指定，每次也可逗号分隔多个。
+  - 以 `*` 结尾 = 前缀通配（`pgdemote_*` 匹配所有 `pgdemote_` 开头计数器）；
+  - 无 `*` = 子串匹配（`pgdemote_kswapd` 或 `order0` 均匹配含该子串的 key）。
+- `VMSTAT_KEY_PATTERNS`：同语法，逗号分隔；CLI 未给时读取。
+- `--vmstat-keys-mode append|replace`：append = 默认白名单 + 用户 patterns（默认，旧行为不变）；replace = 只用用户 patterns。
+- 来源优先级：cli > env > default（default = 旧硬编码白名单，行为与旧版逐 key 一致）。
+
+## 向后兼容对拍结论
+
+不带任何新参数（无 --vmstat-key-patterns、无 VMSTAT_KEY_PATTERNS 环境变量）时，
+`select_vmstat_keys(vm, [], "append")` 与旧 `flatten_vmstat_keys(vm)` 对同一份 vmstat
+输入逐 key 相等（合成数据 + 宿主真实 /proc/vmstat 195 key 均验证，并已固化为单元测试）。
+CSV 导出列与旧版完全一致。parse_vmstat 全量采集行为未改。
+
+## 越界声明
+
+否——仅改动任务清单内文件：order0_fragment_sampler.py（+ .bak）、
+tests/test_vmstat_key_selection.py（新建）、SKILL.md（文档段）、本 SMOKE.txt。
+未改 parse_vmstat、未改两个长测调用方脚本、未动 experiment-standard 其它文件、未动 log_view。

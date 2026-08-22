@@ -210,8 +210,12 @@ def config_fingerprint(full_config):
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
 
 
-def to_manifest(round_name, full_config, out_dir):
-    """写 <out_dir>/manifest.json 配置快照，返回文件路径。"""
+def to_manifest(round_name, full_config, out_dir, device=None):
+    """写 <out_dir>/manifest.json 配置快照，返回文件路径。
+
+    device 可选：{"domain", "serial"}，非空时写入 manifest["device"]
+    （薄壳登记"在哪台设备跑的"，复现/溯源用）。
+    """
     os.makedirs(out_dir, exist_ok=True)
     manifest = {
         "schema_version": 1,
@@ -220,6 +224,9 @@ def to_manifest(round_name, full_config, out_dir):
         "fingerprint": config_fingerprint(full_config),
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
+    if device and device.get("serial"):
+        manifest["device"] = {"domain": device.get("domain", ""),
+                              "serial": device["serial"]}
     path = os.path.join(out_dir, "manifest.json")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2, sort_keys=True)
@@ -242,13 +249,41 @@ def from_manifest(manifest_path):
     return config
 
 
-def verify_runtime(full_config, probes, runner):
+def semanticize(full_config, backend, probes=None):
+    """把前端提取的 {参数:字符串} 交给后端语义化，返回完整 manifest dict。
+
+    backend：已注册的后端模块（含 parse()）。无后端时原样返回（向前兼容）。
+    probes：前端提取的自检行（含 domain），后端 parse 用它做 sysctl/boot 分流。
+    """
+    if backend is not None and hasattr(backend, "parse"):
+        return backend.parse(full_config, probes)
+    return full_config
+
+
+def verify_runtime(full_config, probes, runner, backend=None, device_ctx=None):
     """对每个 probe 用 runner 取 actual，返回 [(param, expected, actual, ok)]。
 
-    runner 契约：runner(probe) -> actual（真实环境为 adb 读取，单测用 mock）。
-    expected = full_config[probe["param"]]（配置中缺失该参数时 expected=None 且 ok=False）。
-    runner 抛异常时 actual="RUNNER_ERROR: <异常>" 且 ok=False。
+    backend 提供时：语义化 + 校验整体分发后端（runner 参数被忽略）——
+      config = backend.parse(full_config)
+      rows   = backend.verify(config, probes, device_ctx)
+    backend 为 None 时走现有通用路径：
+      runner 契约：runner(probe) -> actual（真实环境为 adb 读取，单测用 mock）。
+      expected = full_config[probe["param"]]（配置中缺失该参数时 expected=None 且 ok=False）。
+      runner 抛异常时 actual="RUNNER_ERROR: <异常>" 且 ok=False。
     """
+    if backend is not None:
+        config = semanticize(full_config, backend, probes)
+        config["_ctx"] = dict(device_ctx or {})
+        config["_probes"] = list(probes or [])
+        rows = backend.verify(config)
+        out = []
+        for r in rows:
+            out.append((r.get("param"), r.get("expected"), r.get("actual"),
+                        bool(r.get("ok"))))
+            _log("INFO", "verify_runtime(backend) %s：期望=%r 实际=%r ok=%s 详情=%s"
+                 % (r.get("param"), r.get("expected"), r.get("actual"),
+                    r.get("ok"), r.get("detail", "")))
+        return out
     results = []
     for probe in probes:
         param = probe["param"]

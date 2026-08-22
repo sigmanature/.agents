@@ -1,0 +1,155 @@
+From cdf41c1cee2d800f44bac2bfb5740233fa960718 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 03:44:31 +0800
+Subject: [PATCH] mm: classify zero-page COW parents
+
+Change-Id: Ibf369d2a15c9de2b541ec17876dd431e68ad97ba
+---
+ include/linux/order0_provenance.h | 15 ++++++++++++---
+ mm/memory.c                       | 10 ++++++++--
+ mm/order0_provenance.c            | 19 ++++++++++++++++---
+ 3 files changed, 36 insertions(+), 8 deletions(-)
+
+diff --git a/include/linux/order0_provenance.h b/include/linux/order0_provenance.h
+index 300f312626d3..85604a507f31 100644
+--- a/include/linux/order0_provenance.h
++++ b/include/linux/order0_provenance.h
+@@ -38,9 +38,16 @@ enum order0_alloc_source {
+ 	ORDER0_SOURCE_KSM,
+ 	ORDER0_SOURCE_MEMPOOL,
+ 	ORDER0_SOURCE_BALLOON,
++	ORDER0_SOURCE_ZERO_PAGE,
+ 	ORDER0_SOURCE_NR,
+ };
+ 
++enum order0_cow_parent_hint {
++	ORDER0_COW_PARENT_HINT_NONE,
++	ORDER0_COW_PARENT_HINT_ZERO_PAGE,
++	ORDER0_COW_PARENT_HINT_SPECIAL_PTE,
++};
++
+ #ifdef CONFIG_MTHP_ORDER0_PROVENANCE
+ extern struct page_ext_operations order0_provenance_ops;
+ 
+@@ -53,7 +60,8 @@ void order0_provenance_propagate_split(struct folio *new_folio,
+ 					       const struct folio *old_folio);
+ void order0_provenance_record_cow(struct folio *new_folio,
+ 				   const struct folio *old_folio,
+-				   enum order0_alloc_source fallback_source);
++				   enum order0_alloc_source fallback_source,
++				   enum order0_cow_parent_hint parent_hint);
+ void order0_provenance_inherit_root(struct folio *new_folio,
+ 				    const struct folio *old_folio,
+ 				    enum order0_alloc_source fallback_source);
+@@ -96,8 +104,9 @@ order0_provenance_propagate_split(struct folio *new_folio,
+ }
+ 
+ static inline void order0_provenance_record_cow(struct folio *new_folio,
+-					  const struct folio *old_folio,
+-					  enum order0_alloc_source fallback_source)
++						const struct folio *old_folio,
++						enum order0_alloc_source fallback_source,
++						enum order0_cow_parent_hint parent_hint)
+ {
+ }
+ 
+diff --git a/mm/memory.c b/mm/memory.c
+index b02e345c4de3..bb5bfd923c39 100644
+--- a/mm/memory.c
++++ b/mm/memory.c
+@@ -3670,6 +3670,8 @@ static vm_fault_t wp_page_copy(struct vm_fault *vmf)
+ 	struct mmu_notifier_range range;
+ 	vm_fault_t ret;
+ 	bool pfn_is_zero;
++	enum order0_cow_parent_hint parent_hint =
++		ORDER0_COW_PARENT_HINT_NONE;
+ 
+ 	delayacct_wpcopy_start();
+ 
+@@ -3680,11 +3682,14 @@ static vm_fault_t wp_page_copy(struct vm_fault *vmf)
+ 		goto out;
+ 
+ 	pfn_is_zero = is_zero_pfn(pte_pfn(vmf->orig_pte));
++	if (!vmf->page)
++		parent_hint = pfn_is_zero ? ORDER0_COW_PARENT_HINT_ZERO_PAGE :
++			ORDER0_COW_PARENT_HINT_SPECIAL_PTE;
+ 	new_folio = folio_prealloc(mm, vma, vmf->address, pfn_is_zero);
+ 	if (!new_folio)
+ 		goto oom;
+ 	order0_provenance_record_cow(new_folio, old_folio,
+-				     ORDER0_SOURCE_WP_COW);
++					     ORDER0_SOURCE_WP_COW, parent_hint);
+ 
+ 	if (!pfn_is_zero) {
+ 		int err;
+@@ -4010,7 +4015,8 @@ static vm_fault_t wp_page_copy_mthp(struct vm_fault *vmf,
+ 			folio_remove_rmap_ptes(old_folio, folio_page(old_folio, 0),
+ 					       nr_pages, vma);
+ 			order0_provenance_record_cow(new_folio, old_folio,
+-						     ORDER0_SOURCE_WP_COW);
++					     ORDER0_SOURCE_WP_COW,
++					     ORDER0_COW_PARENT_HINT_NONE);
+ 			order0_provenance_note_cow_mthp_success();
+ 			new_folio = NULL;
+ 			page_copied = true;
+diff --git a/mm/order0_provenance.c b/mm/order0_provenance.c
+index 210fbb644041..90d11ef9dd83 100644
+--- a/mm/order0_provenance.c
++++ b/mm/order0_provenance.c
+@@ -34,6 +34,8 @@ enum order0_cow_path {
+ 
+ enum order0_cow_parent_reason {
+ 	ORDER0_COW_PARENT_NO_FOLIO,
++	ORDER0_COW_PARENT_ZERO_PAGE,
++	ORDER0_COW_PARENT_SPECIAL_PTE,
+ 	ORDER0_COW_PARENT_NO_PAGE_EXT,
+ 	ORDER0_COW_PARENT_ROOT_UNKNOWN,
+ 	ORDER0_COW_PARENT_ROOT_INVALID,
+@@ -100,6 +102,7 @@ static const char * const order0_source_names[ORDER0_SOURCE_NR] = {
+ 	[ORDER0_SOURCE_KSM] = "ksm",
+ 	[ORDER0_SOURCE_MEMPOOL] = "mempool",
+ 	[ORDER0_SOURCE_BALLOON] = "balloon",
++	[ORDER0_SOURCE_ZERO_PAGE] = "zero_page",
+ };
+ 
+ static const char * const order0_pcp_flow_names[ORDER0_PCP_FLOW_NR] = {
+@@ -117,6 +120,8 @@ static const char * const order0_cow_path_names[ORDER0_COW_PATH_NR] = {
+ static const char * const order0_cow_parent_reason_names[
+ 		ORDER0_COW_PARENT_REASON_NR] = {
+ 	[ORDER0_COW_PARENT_NO_FOLIO] = "no_folio",
++	[ORDER0_COW_PARENT_ZERO_PAGE] = "zero_page",
++	[ORDER0_COW_PARENT_SPECIAL_PTE] = "special_pte",
+ 	[ORDER0_COW_PARENT_NO_PAGE_EXT] = "no_page_ext",
+ 	[ORDER0_COW_PARENT_ROOT_UNKNOWN] = "root_unknown",
+ 	[ORDER0_COW_PARENT_ROOT_INVALID] = "root_invalid",
+@@ -345,8 +350,9 @@ void order0_provenance_propagate_split(struct folio *new_folio,
+ EXPORT_SYMBOL_GPL(order0_provenance_propagate_split);
+ 
+ void order0_provenance_record_cow(struct folio *new_folio,
+-				  const struct folio *old_folio,
+-				  enum order0_alloc_source fallback_source)
++					const struct folio *old_folio,
++					enum order0_alloc_source fallback_source,
++					enum order0_cow_parent_hint parent_hint)
+ {
+ 	struct page_ext *old_page_ext = NULL;
+ 	struct page_ext *new_page_ext = NULL;
+@@ -371,7 +377,14 @@ void order0_provenance_record_cow(struct folio *new_folio,
+ 		parent_cow_depth = old_provenance->cow_depth;
+ 		cow_depth = min_t(u8, parent_cow_depth + 1, 3);
+ 	}
+-	if (!old_folio)
++	if (!old_folio && parent_hint == ORDER0_COW_PARENT_HINT_ZERO_PAGE) {
++		parent_reason = ORDER0_COW_PARENT_ZERO_PAGE;
++		parent_root_source = ORDER0_SOURCE_ZERO_PAGE;
++		root_source = ORDER0_SOURCE_ZERO_PAGE;
++	} else if (!old_folio &&
++		   parent_hint == ORDER0_COW_PARENT_HINT_SPECIAL_PTE) {
++		parent_reason = ORDER0_COW_PARENT_SPECIAL_PTE;
++	} else if (!old_folio)
+ 		parent_reason = ORDER0_COW_PARENT_NO_FOLIO;
+ 	else if (!old_provenance)
+ 		parent_reason = ORDER0_COW_PARENT_NO_PAGE_EXT;
+-- 
+2.43.0
+

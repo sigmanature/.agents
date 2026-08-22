@@ -1,0 +1,28 @@
+From 0d1c567041d33790f8b6644d64a02f4684a7a476 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 03:49:23 +0800
+Subject: [PATCH] mm: attribute compaction migration pages
+
+Change-Id: Id191d5f85386c6be56b215e08093b267d95cd6af
+---
+ mm/compaction.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/mm/compaction.c b/mm/compaction.c
+index 54c51b1b286b..b0d1b98a60bd 100644
+--- a/mm/compaction.c
++++ b/mm/compaction.c
+@@ -1839,7 +1839,9 @@ static struct folio *compaction_alloc_noprof(struct folio *src, unsigned long da
+ 		prep_compound_page(&dst->page, order);
+ 	cc->nr_freepages -= 1 << order;
+ 	cc->nr_migratepages -= 1 << order;
+-	return page_rmappable_folio(&dst->page);
++	dst = page_rmappable_folio(&dst->page);
++	order0_provenance_record_migration(dst, src);
++	return dst;
+ }
+ 
+ static struct folio *compaction_alloc(struct folio *src, unsigned long data)
+-- 
+2.43.0
+

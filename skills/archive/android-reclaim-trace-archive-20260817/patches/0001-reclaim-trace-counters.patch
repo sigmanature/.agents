@@ -1,0 +1,428 @@
+diff --git a/include/linux/vmstat.h b/include/linux/vmstat.h
+index 919ba3675cde..bc967c4715f7 100644
+--- a/include/linux/vmstat.h
++++ b/include/linux/vmstat.h
+@@ -27,6 +27,7 @@ struct reclaim_stat {
+ 	unsigned nr_lazyfree_fail;
+ 	unsigned nr_demoted;
+ 	unsigned int nr_reclaimed_ordbkt[NR_PAGE_ORDERS];
++	unsigned long keep_why[ANON_AND_FILE][8];
+ };
+ 
+ /* Stat data for system wide items */
+diff --git a/mm/swap.c b/mm/swap.c
+index e2fe08e1eae2..21b6ecb581a3 100644
+--- a/mm/swap.c
++++ b/mm/swap.c
+@@ -244,6 +244,7 @@ void lru_note_cost_unlock_irq(struct lruvec *lruvec, bool file,
+ 		__releases(lruvec->lru_lock)
+ {
+ 	unsigned long cost;
++	unsigned long lrusize_before, fcost_before, acost_before;
+ 
+ 	/*
+ 	 * Reflect the relative cost of incurring IO and spending CPU
+@@ -252,12 +253,25 @@ void lru_note_cost_unlock_irq(struct lruvec *lruvec, bool file,
+ 	 * between the LRU lists, or rotations are overwhelmingly
+ 	 * different between them, adjust scan balance for CPU work.
+ 	 */
++	lrusize_before = lruvec_page_state(lruvec, NR_INACTIVE_ANON) +
++			  lruvec_page_state(lruvec, NR_ACTIVE_ANON) +
++			  lruvec_page_state(lruvec, NR_INACTIVE_FILE) +
++			  lruvec_page_state(lruvec, NR_ACTIVE_FILE);
++	fcost_before = lruvec->file_cost;
++	acost_before = lruvec->anon_cost;
++
+ 	cost = nr_io * SWAP_CLUSTER_MAX + nr_rotated;
+ 	if (!cost) {
+ 		spin_unlock_irq(&lruvec->lru_lock);
+ 		return;
+ 	}
+ 
++	trace_printk("cost %s io=%u rot=%u cost=%lu fcost=%lu acost=%lu lrusize=%lu ratio=%lu",
++		     file ? "file" : "anon", nr_io, nr_rotated, cost,
++		     fcost_before, acost_before, lrusize_before,
++		     lrusize_before ?
++		     (fcost_before + acost_before) * 100 / lrusize_before : 0);
++
+ 	for (;;) {
+ 		unsigned long lrusize;
+ 
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index 25d5b7bbb101..5433348d4e29 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -747,6 +747,8 @@ static inline bool can_reclaim_anon_pages(struct mem_cgroup *memcg,
+ 		 */
+ 		if (get_nr_swap_pages() > 0)
+ 			return true;
++		trace_printk("can_reclaim_anon swap_FULL nr_swap=%lu",
++			     get_nr_swap_pages());
+ 	} else {
+ 		/* Is the memcg below its swap limit? */
+ 		if (mem_cgroup_get_nr_swap_pages(memcg) > 0)
+@@ -1498,6 +1500,9 @@ static bool may_enter_fs(struct folio *folio, gfp_t gfp_mask)
+ /*
+  * shrink_folio_list() returns the number of reclaimed pages
+  */
++enum { K_REFLOCK, K_ACTIVATE, K_ANON_NOSWAP, K_DIRTYWB,
++       K_TRYLOCK, K_UNMAP, K_REMOVEMAP, K_OTHER_ACT, K_WHY_N };
++
+ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ 		struct pglist_data *pgdat, struct scan_control *sc,
+ 		struct reclaim_stat *stat, bool ignore_references,
+@@ -1529,8 +1534,11 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ 		folio = lru_to_folio(folio_list);
+ 		list_del(&folio->lru);
+ 
+-		if (!folio_trylock(folio))
++		if (!folio_trylock(folio)) {
++			stat->keep_why[folio_is_file_lru(folio)][K_TRYLOCK] +=
++				folio_nr_pages(folio);
+ 			goto keep;
++		}
+ 
+ 		if (folio_contain_hwpoisoned_page(folio)) {
+ 			/*
+@@ -1538,8 +1546,11 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ 			 * folio, just skip it. memory_failure() will
+ 			 * handle it if the UCE is triggered again.
+ 			 */
+-			if (folio_test_large(folio))
++			if (folio_test_large(folio)) {
++				stat->keep_why[folio_is_file_lru(folio)][K_OTHER_ACT] +=
++					folio_nr_pages(folio);
+ 				goto keep_locked;
++			}
+ 
+ 			unmap_poisoned_folio(folio, folio_pfn(folio), false);
+ 			folio_unlock(folio);
+@@ -1554,11 +1565,17 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ 		/* Account the number of base pages */
+ 		sc->nr_scanned += nr_pages;
+ 
+-		if (unlikely(!folio_evictable(folio)))
++		if (unlikely(!folio_evictable(folio))) {
++			stat->keep_why[folio_is_file_lru(folio)][K_ACTIVATE] +=
++				nr_pages;
+ 			goto activate_locked;
++		}
+ 
+-		if (!sc->may_unmap && folio_mapped(folio))
++		if (!sc->may_unmap && folio_mapped(folio)) {
++			stat->keep_why[folio_is_file_lru(folio)][K_REFLOCK] +=
++				nr_pages;
+ 			goto keep_locked;
++		}
+ 
+ 		/*
+ 		 * The number of dirty pages determines if a node is marked
+@@ -1635,6 +1652,8 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ 			    folio_test_reclaim(folio) &&
+ 			    test_bit(PGDAT_WRITEBACK, &pgdat->flags)) {
+ 				stat->nr_immediate += nr_pages;
++				stat->keep_why[folio_is_file_lru(folio)][K_DIRTYWB] +=
++					nr_pages;
+ 				goto activate_locked;
+ 
+ 			/* Case 2 above */
+@@ -1659,6 +1678,8 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ 				 */
+ 				folio_set_reclaim(folio);
+ 				stat->nr_writeback += nr_pages;
++				stat->keep_why[folio_is_file_lru(folio)][K_DIRTYWB] +=
++					nr_pages;
+ 				goto activate_locked;
+ 
+ 			/* Case 3 above */
+@@ -1676,9 +1697,13 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ 
+ 		switch (references) {
+ 		case FOLIOREF_ACTIVATE:
++			stat->keep_why[folio_is_file_lru(folio)][K_ACTIVATE] +=
++				nr_pages;
+ 			goto activate_locked;
+ 		case FOLIOREF_KEEP:
+ 			stat->nr_ref_keep += nr_pages;
++			stat->keep_why[folio_is_file_lru(folio)][K_REFLOCK] +=
++				nr_pages;
+ 			goto keep_locked;
+ 		case FOLIOREF_RECLAIM:
+ 		case FOLIOREF_RECLAIM_CLEAN:
+@@ -1703,14 +1728,20 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ 		 */
+ 		if (folio_test_anon(folio) && folio_test_swapbacked(folio)) {
+ 			if (!folio_test_swapcache(folio)) {
+-				if (!(sc->gfp_mask & __GFP_IO))
++				if (!(sc->gfp_mask & __GFP_IO)) {
++					stat->keep_why[0][K_ANON_NOSWAP] += nr_pages;
+ 					goto keep_locked;
+-				if (folio_maybe_dma_pinned(folio))
++				}
++				if (folio_maybe_dma_pinned(folio)) {
++					stat->keep_why[0][K_ANON_NOSWAP] += nr_pages;
+ 					goto keep_locked;
++				}
+ 				if (folio_test_large(folio)) {
+ 					/* cannot split folio, skip it */
+-					if (!can_split_folio(folio, 1, NULL))
++					if (!can_split_folio(folio, 1, NULL)) {
++						stat->keep_why[0][K_OTHER_ACT] += nr_pages;
+ 						goto activate_locked;
++					}
+ 					/*
+ 					 * Split partially mapped folios right away.
+ 					 * We can free the unmapped pages without IO.
+@@ -1718,20 +1749,26 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ 					if (data_race(!list_empty(&folio->_deferred_list) &&
+ 					    folio_test_partially_mapped(folio))) {
+ 						trace_mm_shrink_partial_split(folio);
+-						if (split_folio_to_list(folio, folio_list))
++						if (split_folio_to_list(folio, folio_list)) {
++							stat->keep_why[0][K_OTHER_ACT] += nr_pages;
+ 							goto activate_locked;
++						}
+ 					}
+ 				}
+ 				if (folio_alloc_swap(folio, __GFP_HIGH | __GFP_NOWARN)) {
+ 					int __maybe_unused order = folio_order(folio);
+ 
+-					if (!folio_test_large(folio))
++					if (!folio_test_large(folio)) {
++						stat->keep_why[0][K_OTHER_ACT] += nr_pages;
+ 						goto activate_locked_split;
++					}
+ 					/* Fallback to swap normal pages */
+ 					this_cpu_write(folio_split_reason, FSR_RECLAIM);
+ 					trace_mm_shrink_swap_split(folio);
+-					if (split_folio_to_list(folio, folio_list))
++					if (split_folio_to_list(folio, folio_list)) {
++						stat->keep_why[0][K_OTHER_ACT] += nr_pages;
+ 						goto activate_locked;
++					}
+ #ifdef CONFIG_TRANSPARENT_HUGEPAGE
+ 					if (nr_pages >= HPAGE_PMD_NR) {
+ 						count_memcg_folio_events(folio,
+@@ -1740,8 +1777,10 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ 					}
+ #endif
+ 					count_mthp_stat(order, MTHP_STAT_SWPOUT_FALLBACK);
+-					if (folio_alloc_swap(folio, __GFP_HIGH | __GFP_NOWARN))
++					if (folio_alloc_swap(folio, __GFP_HIGH | __GFP_NOWARN)) {
++						stat->keep_why[0][K_OTHER_ACT] += nr_pages;
+ 						goto activate_locked_split;
++					}
+ 				}
+ 				/*
+ 				 * Normally the folio will be dirtied in unmap because its
+@@ -1799,6 +1838,8 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ 				if (!was_swapbacked &&
+ 				    folio_test_swapbacked(folio))
+ 					stat->nr_lazyfree_fail += nr_pages;
++				stat->keep_why[folio_is_file_lru(folio)][K_UNMAP] +=
++					nr_pages;
+ 				goto activate_locked;
+ 			}
+ 		}
+@@ -1810,8 +1851,11 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ 		 * if the folio is pinned and thus potentially modified by the
+ 		 * pinning process as that may upset the filesystem.
+ 		 */
+-		if (folio_maybe_dma_pinned(folio))
++		if (folio_maybe_dma_pinned(folio)) {
++			stat->keep_why[folio_is_file_lru(folio)][K_OTHER_ACT] +=
++				nr_pages;
+ 			goto activate_locked;
++		}
+ 
+ 		mapping = folio_mapping(folio);
+ 		if (folio_test_dirty(folio)) {
+@@ -1840,15 +1884,26 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ 						nr_pages);
+ 				folio_set_reclaim(folio);
+ 
++				stat->keep_why[folio_is_file_lru(folio)][K_DIRTYWB] +=
++					nr_pages;
+ 				goto activate_locked;
+ 			}
+ 
+-			if (references == FOLIOREF_RECLAIM_CLEAN)
++			if (references == FOLIOREF_RECLAIM_CLEAN) {
++				stat->keep_why[folio_is_file_lru(folio)][K_DIRTYWB] +=
++					nr_pages;
+ 				goto keep_locked;
+-			if (!may_enter_fs(folio, sc->gfp_mask))
++			}
++			if (!may_enter_fs(folio, sc->gfp_mask)) {
++				stat->keep_why[folio_is_file_lru(folio)][K_DIRTYWB] +=
++					nr_pages;
+ 				goto keep_locked;
+-			if (!sc->may_writepage)
++			}
++			if (!sc->may_writepage) {
++				stat->keep_why[folio_is_file_lru(folio)][K_DIRTYWB] +=
++					nr_pages;
+ 				goto keep_locked;
++			}
+ 
+ 			/*
+ 			 * Folio is dirty. Flush the TLB if a writable entry
+@@ -1858,6 +1913,8 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ 			try_to_unmap_flush_dirty();
+ 			switch (pageout(folio, mapping, &plug, folio_list)) {
+ 			case PAGE_KEEP:
++				stat->keep_why[folio_is_file_lru(folio)][K_DIRTYWB] +=
++					nr_pages;
+ 				goto keep_locked;
+ 			case PAGE_ACTIVATE:
+ 				/*
+@@ -1869,6 +1926,8 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ 					sc->nr_scanned -= (nr_pages - 1);
+ 					nr_pages = 1;
+ 				}
++				stat->keep_why[folio_is_file_lru(folio)][K_ACTIVATE] +=
++					nr_pages;
+ 				goto activate_locked;
+ 			case PAGE_SUCCESS:
+ 				if (nr_pages > 1 && !folio_test_large(folio)) {
+@@ -1877,20 +1936,32 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ 				}
+ 				stat->nr_pageout += nr_pages;
+ 
+-				if (folio_test_writeback(folio))
++				if (folio_test_writeback(folio)) {
++					stat->keep_why[folio_is_file_lru(folio)][K_DIRTYWB] +=
++						nr_pages;
+ 					goto keep;
+-				if (folio_test_dirty(folio))
++				}
++				if (folio_test_dirty(folio)) {
++					stat->keep_why[folio_is_file_lru(folio)][K_DIRTYWB] +=
++						nr_pages;
+ 					goto keep;
++				}
+ 
+ 				/*
+ 				 * A synchronous write - probably a ramdisk.  Go
+ 				 * ahead and try to reclaim the folio.
+ 				 */
+-				if (!folio_trylock(folio))
++				if (!folio_trylock(folio)) {
++					stat->keep_why[folio_is_file_lru(folio)][K_DIRTYWB] +=
++						nr_pages;
+ 					goto keep;
++				}
+ 				if (folio_test_dirty(folio) ||
+-				    folio_test_writeback(folio))
++				    folio_test_writeback(folio)) {
++					stat->keep_why[folio_is_file_lru(folio)][K_DIRTYWB] +=
++						nr_pages;
+ 					goto keep_locked;
++				}
+ 				mapping = folio_mapping(folio);
+ 				fallthrough;
+ 			case PAGE_CLEAN:
+@@ -1922,8 +1993,11 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ 		 * the folio on the LRU so it is swappable.
+ 		 */
+ 		if (folio_needs_release(folio)) {
+-			if (!filemap_release_folio(folio, sc->gfp_mask))
++			if (!filemap_release_folio(folio, sc->gfp_mask)) {
++				stat->keep_why[folio_is_file_lru(folio)][K_OTHER_ACT] +=
++					nr_pages;
+ 				goto activate_locked;
++			}
+ 			if (!mapping && folio_ref_count(folio) == 1) {
+ 				folio_unlock(folio);
+ 				if (folio_put_testzero(folio))
+@@ -1945,8 +2019,10 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ 
+ 		if (folio_test_anon(folio) && !folio_test_swapbacked(folio)) {
+ 			/* follow __remove_mapping for reference */
+-			if (!folio_ref_freeze(folio, 1))
++			if (!folio_ref_freeze(folio, 1)) {
++				stat->keep_why[0][K_REMOVEMAP] += nr_pages;
+ 				goto keep_locked;
++			}
+ 			/*
+ 			 * The folio has only one reference left, which is
+ 			 * from the isolation. After the caller puts the
+@@ -1958,8 +2034,11 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ 			count_vm_events(PGLAZYFREED, nr_pages);
+ 			count_memcg_folio_events(folio, PGLAZYFREED, nr_pages);
+ 		} else if (!mapping || !__remove_mapping(mapping, folio, true,
+-							 sc->target_mem_cgroup))
++							 sc->target_mem_cgroup)) {
++			stat->keep_why[folio_is_file_lru(folio)][K_REMOVEMAP] +=
++				nr_pages;
+ 			goto keep_locked;
++		}
+ 
+ 		folio_unlock(folio);
+ free_it:
+@@ -2450,6 +2529,9 @@ static unsigned long shrink_inactive_list(unsigned long nr_to_scan,
+ 		__count_vm_events(item, nr_scanned);
+ 	count_memcg_events(lruvec_memcg(lruvec), item, nr_scanned);
+ 	__count_vm_events(PGSCAN_ANON + file, nr_scanned);
++	if (nr_scanned > 0)
++		trace_printk("shrink_one lru=%s scanned=%lu",
++			     file ? "file" : "anon", (unsigned long)nr_scanned);
+ 
+ 	spin_unlock_irq(&lruvec->lru_lock);
+ 
+@@ -2470,6 +2552,19 @@ static unsigned long shrink_inactive_list(unsigned long nr_to_scan,
+ 		__count_vm_events(item, nr_reclaimed);
+ 	count_memcg_events(lruvec_memcg(lruvec), item, nr_reclaimed);
+ 	__count_vm_events(PGSTEAL_ANON + file, nr_reclaimed);
++	if (nr_reclaimed > 0)
++		trace_printk("shrink_one lru=%s reclaimed=%lu",
++			     file ? "file" : "anon", (unsigned long)nr_reclaimed);
++	trace_printk("cost_one lru=%s scanned=%lu reclaimed=%lu refkeep=%u pageout=%u rot=%lu",
++		     file ? "file" : "anon", (unsigned long)nr_scanned,
++		     (unsigned long)nr_reclaimed, stat.nr_ref_keep,
++		     stat.nr_pageout, (unsigned long)(nr_scanned - nr_reclaimed));
++	trace_printk("keep_why %s reclaimed=%u RL=%lu ACT=%lu ANOSWAP=%lu DIRTYWB=%lu TRYLOCK=%lu UNMAP=%lu REMOVEMAP=%lu OTHERACT=%lu",
++		     file ? "file" : "anon", nr_reclaimed,
++		     stat.keep_why[file][K_REFLOCK], stat.keep_why[file][K_ACTIVATE],
++		     stat.keep_why[file][K_ANON_NOSWAP], stat.keep_why[file][K_DIRTYWB],
++		     stat.keep_why[file][K_TRYLOCK], stat.keep_why[file][K_UNMAP],
++		     stat.keep_why[file][K_REMOVEMAP], stat.keep_why[file][K_OTHER_ACT]);
+ 	{
+ 		int r_off = reclaimer_offset(sc);
+ 
+@@ -2630,6 +2725,10 @@ static void shrink_active_list(unsigned long nr_to_scan,
+ 
+ 	__mod_node_page_state(pgdat, NR_ISOLATED_ANON + file, -nr_taken);
+ 
++	trace_printk("shrink_active %s taken=%lu rotated=%lu deactivated=%lu activated=%lu",
++		     file ? "file" : "anon", (unsigned long)nr_taken,
++		     (unsigned long)nr_rotated, (unsigned long)nr_deactivate,
++		     (unsigned long)nr_activate);
+ 	lru_note_cost_unlock_irq(lruvec, file, 0, nr_rotated);
+ 	trace_mm_vmscan_lru_shrink_active(pgdat->node_id, nr_taken, nr_activate,
+ 			nr_deactivate, nr_rotated, sc->priority, file);
+@@ -2987,6 +3086,8 @@ static void get_scan_count(struct lruvec *lruvec, struct scan_control *sc,
+ 	/* If we have no swap space, do not bother scanning anon folios. */
+ 	if (!sc->may_swap || !can_reclaim_anon_pages(memcg, pgdat->node_id, sc)) {
+ 		scan_balance = SCAN_FILE;
++		trace_printk("gsc SB=FILE reason=no_swap_anon swap=%lu",
++			     get_nr_swap_pages());
+ 		goto out;
+ 	}
+ 
+@@ -3036,11 +3137,15 @@ static void get_scan_count(struct lruvec *lruvec, struct scan_control *sc,
+ 	 */
+ 	if (!balance_anon_file_reclaim && sc->cache_trim_mode) {
+ 		scan_balance = SCAN_FILE;
++		trace_printk("gsc SB=FILE reason=cache_trim_mode swappiness=%d",
++			     swappiness);
+ 		goto out;
+ 	}
+ 
+ 	scan_balance = SCAN_FRACT;
+ 	calculate_pressure_balance(sc, swappiness, fraction, &denominator);
++	trace_printk("gsc SB=FRACT swappiness=%d cache_trim=%d",
++		     swappiness, sc->cache_trim_mode);
+ 
+ out:
+ 	for_each_evictable_lru(lru) {

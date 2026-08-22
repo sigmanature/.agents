@@ -1,9 +1,0 @@
-{
-  "name": "log-registry-playwright-tests",
-  "private": true,
-  "version": "1.0.0",
-  "description": "Pinned browser acceptance tests for log-registry",
-  "devDependencies": {
-    "@playwright/test": "1.61.1"
-  }
-}

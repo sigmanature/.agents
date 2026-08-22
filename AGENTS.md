@@ -64,7 +64,7 @@ AI 必须在磁盘上以结构化文件维护一张按任务划分的自检参�
 |---|---|
 | 参数 | 开关的名称（RESUME、`uffd_mfill_order2`、zram 大小，……） |
 | 值 | 本次运行当前生效的值 |
-| 域 | 该参数所在的位置（内核命令行、客体系统 `sysfs`、CVD 启动、清单，……） |
+| 域 | 该参数所在的位置（内核命令行、被测设备 `sysfs`、设备启动、清单，……） |
 | 自检 | 如何在运行时验证该值确实生效（精确命令或日志模式） |
 | 责任脚本 | 负责设置**且**记录该参数的脚本 |
 | 状态 | `ok` / `missing_log` / `failed` / `unknown` |
@@ -87,16 +87,18 @@ AI 必须在磁盘上以结构化文件维护一张按任务划分的自检参�
 
 ### 示例
 
+> 示例行仅为占位示意，参数名、域、自检、责任脚本均与实际设备或脚本无关，不得按名称在工作区中检索对应文件。
+
 ```markdown
 | 参数 | 值 | 域 | 自检 | 责任脚本 | 状态 |
 |---|---|---|---|---|---|
-| RESUME | true | CVD 启动 | launch.log 中无 overlay wipe 行 | cvd_launch_with_adb_proxy.sh | ok |
-| uffd_mfill_order2 | 1（B）/ 0（A） | 内核命令行 | `/proc/cmdline` 的 `grep` | CVD 启动包装脚本 | ok |
-| MEMORY_MB | 8192 | CVD 启动 | 客体系统 MemTotal 约为 8.1 GB | cvd_launch_with_adb_proxy.sh | ok |
-| zram 大小 | 8G | 客体系统 `sysfs` | `cat /sys/block/zram0/disksize` | prepare_cell_device.sh | missing_log |
-| zram 压缩算法 | lzo-rle | 客体系统 `sysfs` | `cat /sys/block/zram0/comp_algorithm` | prepare_cell_device.sh | missing_log |
-| kswapd_order2_threshold | 2048 | 客体系统 `sysfs` | `cat /sys/module/kernel/parameters/kswapd_order2_threshold` | kswapd_grid_search_b16k.sh | missing_log |
-| burst_size | 4 | 清单 | `run_manifest.json` 的 `burst_size` 字段 | memstress 运行器 | ok |
+| RESUME | true | 设备启动 | 启动日志中无 overlay wipe 行 | `<设备启动脚本>.sh` | ok |
+| uffd_mfill_order2 | 1（B）/ 0（A） | 内核命令行 | `/proc/cmdline` 的 `grep` | `<启动包装脚本>.sh` | ok |
+| MEMORY_MB | 8192 | 设备启动 | 被测系统 MemTotal 约为 8.1 GB | `<设备启动脚本>.sh` | ok |
+| zram 大小 | 8G | 被测设备 `sysfs` | `cat /sys/block/zram0/disksize` | `<设备准备脚本>.sh` | missing_log |
+| zram 压缩算法 | lzo-rle | 被测设备 `sysfs` | `cat /sys/block/zram0/comp_algorithm` | `<设备准备脚本>.sh` | missing_log |
+| kswapd_order2_threshold | 2048 | 被测设备 `sysfs` | `cat /sys/module/kernel/parameters/kswapd_order2_threshold` | `<调参脚本>.sh` | missing_log |
+| burst_size | 4 | 清单 | `run_manifest.json` 的 `burst_size` 字段 | `<负载运行脚本>` | ok |
 ```
 
 ## 轻量验收默认方式

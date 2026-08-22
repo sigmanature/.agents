@@ -1,0 +1,2925 @@
+From e54cb638542ffb02507eec1d7402526407376ecc Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Mon, 3 Aug 2026 16:45:06 +0800
+Subject: [PATCH] mm: add order-0 provenance core
+
+Change-Id: I880759255d568a888f40411f5fa7b085932f424f
+---
+ include/linux/mmzone.h            |   3 +
+ include/linux/order0_provenance.h | 122 +++++++++
+ mm/Kconfig                        |   4 +
+ mm/Makefile                       |   1 +
+ mm/order0_provenance.c            | 436 ++++++++++++++++++++++++++++++
+ mm/page_ext.c                     |   4 +
+ mm/vmstat.c                       |   5 +
+ 7 files changed, 575 insertions(+)
+ create mode 100644 include/linux/order0_provenance.h
+ create mode 100644 mm/order0_provenance.c
+
+diff --git a/include/linux/mmzone.h b/include/linux/mmzone.h
+index b9182be1d27f..b36bee22c502 100644
+--- a/include/linux/mmzone.h
++++ b/include/linux/mmzone.h
+@@ -173,6 +173,9 @@ enum zone_stat_item {
+ 	NR_ZSPAGES,		/* allocated in zsmalloc */
+ #endif
+ 	NR_FREE_CMA_PAGES,
++	NR_PCP_ORDER0_MOVABLE,
++	NR_PCP_ORDER0_UNMOVABLE,
++	NR_PCP_ORDER0_OTHER,
+ #ifdef CONFIG_UNACCEPTED_MEMORY
+ 	NR_UNACCEPTED,
+ #endif
+diff --git a/include/linux/order0_provenance.h b/include/linux/order0_provenance.h
+new file mode 100644
+index 000000000000..c20f03cf464d
+--- /dev/null
++++ b/include/linux/order0_provenance.h
+@@ -0,0 +1,122 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _LINUX_ORDER0_PROVENANCE_H
++#define _LINUX_ORDER0_PROVENANCE_H
++
++#include <linux/types.h>
++
++struct folio;
++struct page;
++struct page_ext_operations;
++struct seq_file;
++struct zone;
++
++enum order0_alloc_source {
++	ORDER0_SOURCE_UNKNOWN,
++	ORDER0_SOURCE_COW_FAULT,
++	ORDER0_SOURCE_WP_COW,
++	ORDER0_SOURCE_ANON_FIRST_FAULT,
++	ORDER0_SOURCE_FILECACHE,
++	ORDER0_SOURCE_SWAPIN,
++	ORDER0_SOURCE_UFFD_MFILL,
++	ORDER0_SOURCE_SHMEM,
++	ORDER0_SOURCE_VIRTIO_DRM_SHMEM,
++	ORDER0_SOURCE_PGTABLE,
++	ORDER0_SOURCE_TLB_GATHER,
++	ORDER0_SOURCE_PERCPU_BUFFER,
++	ORDER0_SOURCE_BINDER_BUFFER,
++	ORDER0_SOURCE_PIPE_BUFFER,
++	ORDER0_SOURCE_SLAB,
++	ORDER0_SOURCE_ZSMALLOC,
++	ORDER0_SOURCE_NR,
++};
++
++#ifdef CONFIG_MTHP_ORDER0_PROVENANCE
++extern struct page_ext_operations order0_provenance_ops;
++
++void order0_provenance_prepare_alloc(struct page *page, unsigned int order);
++void order0_provenance_record_root(struct folio *folio,
++				    enum order0_alloc_source source);
++void order0_provenance_record_cow(struct folio *new_folio,
++				   const struct folio *old_folio,
++				   enum order0_alloc_source fallback_source);
++void order0_provenance_inherit_root(struct folio *new_folio,
++				    const struct folio *old_folio,
++				    enum order0_alloc_source fallback_source);
++void order0_provenance_note_cow_mthp_success(void);
++void order0_provenance_note_cow_mthp_fallback(void);
++void order0_provenance_note_cow_mthp_vma_span_fallback(void);
++void order0_provenance_note_partial_unmap_split(void);
++void order0_provenance_pcp_refill(struct zone *zone, int migratetype,
++				  unsigned long nr_pages);
++void order0_provenance_pcp_free(struct zone *zone, int migratetype,
++				unsigned long nr_pages);
++void order0_provenance_pcp_alloc(struct zone *zone, int migratetype,
++				 unsigned long nr_pages);
++void order0_provenance_pcp_drain(struct zone *zone, int migratetype,
++				 unsigned long nr_pages);
++void order0_provenance_vmstat_show(struct seq_file *m);
++#else
++static inline void order0_provenance_prepare_alloc(struct page *page,
++						    unsigned int order)
++{
++}
++
++static inline void order0_provenance_record_root(struct folio *folio,
++					   enum order0_alloc_source source)
++{
++}
++
++static inline void order0_provenance_record_cow(struct folio *new_folio,
++					  const struct folio *old_folio,
++					  enum order0_alloc_source fallback_source)
++{
++}
++
++static inline void order0_provenance_inherit_root(struct folio *new_folio,
++					    const struct folio *old_folio,
++					    enum order0_alloc_source fallback_source)
++{
++}
++
++static inline void order0_provenance_note_cow_mthp_success(void)
++{
++}
++
++static inline void order0_provenance_note_cow_mthp_fallback(void)
++{
++}
++
++static inline void order0_provenance_note_cow_mthp_vma_span_fallback(void)
++{
++}
++
++static inline void order0_provenance_note_partial_unmap_split(void)
++{
++}
++
++static inline void order0_provenance_pcp_refill(struct zone *zone,
++					 int migratetype, unsigned long nr_pages)
++{
++}
++
++static inline void order0_provenance_pcp_free(struct zone *zone,
++					int migratetype, unsigned long nr_pages)
++{
++}
++
++static inline void order0_provenance_pcp_alloc(struct zone *zone,
++					 int migratetype, unsigned long nr_pages)
++{
++}
++
++static inline void order0_provenance_pcp_drain(struct zone *zone,
++				 int migratetype, unsigned long nr_pages)
++{
++}
++
++static inline void order0_provenance_vmstat_show(struct seq_file *m)
++{
++}
++#endif
++
++#endif
+diff --git a/mm/Kconfig b/mm/Kconfig
+index 82c5259e7163..38d6fba7a947 100644
+--- a/mm/Kconfig
++++ b/mm/Kconfig
+@@ -1411,3 +1411,7 @@ config FIND_NORMAL_PAGE
+ source "mm/damon/Kconfig"
+ 
+ endmenu
++config MTHP_ORDER0_PROVENANCE
++	bool
++	depends on PAGE_EXTENSION
++	default y
+diff --git a/mm/Makefile b/mm/Makefile
+index 354ff4c332b9..f1cfe84852f2 100644
+--- a/mm/Makefile
++++ b/mm/Makefile
+@@ -114,6 +114,7 @@ obj-$(CONFIG_DEBUG_KMEMLEAK) += kmemleak.o
+ obj-$(CONFIG_DEBUG_RODATA_TEST) += rodata_test.o
+ obj-$(CONFIG_DEBUG_VM_PGTABLE) += debug_vm_pgtable.o
+ obj-$(CONFIG_PAGE_OWNER) += page_owner.o
++obj-$(CONFIG_MTHP_ORDER0_PROVENANCE) += order0_provenance.o
+ obj-$(CONFIG_MEMORY_ISOLATION) += page_isolation.o
+ obj-$(CONFIG_ZSMALLOC)	+= zsmalloc.o
+ obj-$(CONFIG_GENERIC_EARLY_IOREMAP) += early_ioremap.o
+diff --git a/mm/order0_provenance.c b/mm/order0_provenance.c
+new file mode 100644
+index 000000000000..7ea3f0f01e72
+--- /dev/null
++++ b/mm/order0_provenance.c
+@@ -0,0 +1,436 @@
++// SPDX-License-Identifier: GPL-2.0
++#include <linux/cpu.h>
++#include <linux/mm.h>
++#include <linux/mmzone.h>
++#include <linux/order0_provenance.h>
++#include <linux/page_ext.h>
++#include <linux/seq_file.h>
++
++struct order0_folio_provenance {
++	u8 root_source;
++	u8 cow_depth;
++};
++
++enum order0_migratetype_bucket {
++	ORDER0_MT_MOVABLE,
++	ORDER0_MT_UNMOVABLE,
++	ORDER0_MT_OTHER,
++	ORDER0_MT_NR,
++};
++
++enum order0_pcp_flow {
++	ORDER0_PCP_REFILL,
++	ORDER0_PCP_FREE,
++	ORDER0_PCP_ALLOC,
++	ORDER0_PCP_DRAIN,
++	ORDER0_PCP_FLOW_NR,
++};
++
++enum order0_counter {
++	ORDER0_COUNTER_TOTAL_BASE,
++	ORDER0_COUNTER_SOURCE_BASE = ORDER0_COUNTER_TOTAL_BASE + ORDER0_MT_NR,
++	ORDER0_COUNTER_COW_PARENT_ROOT_BASE = ORDER0_COUNTER_SOURCE_BASE +
++		(ORDER0_SOURCE_NR - 1) * ORDER0_MT_NR,
++	ORDER0_COUNTER_COW_MTHP_SUCCESS = ORDER0_COUNTER_COW_PARENT_ROOT_BASE +
++		ORDER0_SOURCE_NR * ORDER0_MT_NR,
++	ORDER0_COUNTER_COW_MTHP_FALLBACK,
++	ORDER0_COUNTER_COW_MTHP_VMA_SPAN_FALLBACK,
++	ORDER0_COUNTER_COW_CHAIN_DEPTH_0,
++	ORDER0_COUNTER_COW_CHAIN_DEPTH_1,
++	ORDER0_COUNTER_COW_CHAIN_DEPTH_2,
++	ORDER0_COUNTER_COW_CHAIN_DEPTH_3P,
++	ORDER0_COUNTER_SPLIT_PARTIAL_UNMAP,
++	ORDER0_COUNTER_PCP_BASE,
++	ORDER0_COUNTER_NR = ORDER0_COUNTER_PCP_BASE +
++		ORDER0_PCP_FLOW_NR * ORDER0_MT_NR,
++};
++
++static DEFINE_PER_CPU(unsigned long, order0_vmstat[ORDER0_COUNTER_NR]);
++
++static const char * const order0_migratetype_names[ORDER0_MT_NR] = {
++	[ORDER0_MT_MOVABLE] = "movable",
++	[ORDER0_MT_UNMOVABLE] = "unmovable",
++	[ORDER0_MT_OTHER] = "other",
++};
++
++static const char * const order0_source_names[ORDER0_SOURCE_NR] = {
++	[ORDER0_SOURCE_UNKNOWN] = "unknown",
++	[ORDER0_SOURCE_COW_FAULT] = "cow_fault",
++	[ORDER0_SOURCE_WP_COW] = "wp_cow",
++	[ORDER0_SOURCE_ANON_FIRST_FAULT] = "anon_first_fault",
++	[ORDER0_SOURCE_FILECACHE] = "filecache",
++	[ORDER0_SOURCE_SWAPIN] = "swapin",
++	[ORDER0_SOURCE_UFFD_MFILL] = "uffd_mfill",
++	[ORDER0_SOURCE_SHMEM] = "shmem",
++	[ORDER0_SOURCE_VIRTIO_DRM_SHMEM] = "virtio_drm_shmem",
++	[ORDER0_SOURCE_PGTABLE] = "pgtable",
++	[ORDER0_SOURCE_TLB_GATHER] = "tlb_gather",
++	[ORDER0_SOURCE_PERCPU_BUFFER] = "percpu_buffer",
++	[ORDER0_SOURCE_BINDER_BUFFER] = "binder_buffer",
++	[ORDER0_SOURCE_PIPE_BUFFER] = "pipe_buffer",
++	[ORDER0_SOURCE_SLAB] = "slab",
++	[ORDER0_SOURCE_ZSMALLOC] = "zsmalloc",
++};
++
++static const char * const order0_pcp_flow_names[ORDER0_PCP_FLOW_NR] = {
++	[ORDER0_PCP_REFILL] = "refill",
++	[ORDER0_PCP_FREE] = "free",
++	[ORDER0_PCP_ALLOC] = "alloc",
++	[ORDER0_PCP_DRAIN] = "drain",
++};
++
++static const enum zone_stat_item order0_pcp_zone_items[ORDER0_MT_NR] = {
++	[ORDER0_MT_MOVABLE] = NR_PCP_ORDER0_MOVABLE,
++	[ORDER0_MT_UNMOVABLE] = NR_PCP_ORDER0_UNMOVABLE,
++	[ORDER0_MT_OTHER] = NR_PCP_ORDER0_OTHER,
++};
++
++static bool need_order0_provenance(void)
++{
++	return true;
++}
++
++struct page_ext_operations order0_provenance_ops = {
++	.size = sizeof(struct order0_folio_provenance),
++	.need = need_order0_provenance,
++	.need_shared_flags = false,
++};
++
++static enum order0_migratetype_bucket
++order0_migratetype_bucket(const struct page *page)
++{
++	enum migratetype migratetype;
++
++	migratetype = get_pfnblock_migratetype(page, page_to_pfn(page));
++	if (migratetype == MIGRATE_MOVABLE)
++		return ORDER0_MT_MOVABLE;
++	if (migratetype == MIGRATE_UNMOVABLE)
++		return ORDER0_MT_UNMOVABLE;
++	return ORDER0_MT_OTHER;
++}
++
++static enum order0_migratetype_bucket
++order0_migratetype_bucket_from_value(int migratetype)
++{
++	if (migratetype == MIGRATE_MOVABLE)
++		return ORDER0_MT_MOVABLE;
++	if (migratetype == MIGRATE_UNMOVABLE)
++		return ORDER0_MT_UNMOVABLE;
++	return ORDER0_MT_OTHER;
++}
++
++static inline enum order0_counter
++order0_total_counter(enum order0_migratetype_bucket bucket)
++{
++	return ORDER0_COUNTER_TOTAL_BASE + bucket;
++}
++
++static inline enum order0_counter
++order0_source_counter(enum order0_alloc_source source,
++			      enum order0_migratetype_bucket bucket)
++{
++	return ORDER0_COUNTER_SOURCE_BASE +
++		(source - ORDER0_SOURCE_COW_FAULT) * ORDER0_MT_NR + bucket;
++}
++
++static inline enum order0_counter
++order0_cow_parent_root_counter(enum order0_alloc_source source,
++				       enum order0_migratetype_bucket bucket)
++{
++	return ORDER0_COUNTER_COW_PARENT_ROOT_BASE + source * ORDER0_MT_NR + bucket;
++}
++
++static inline enum order0_counter
++order0_pcp_counter(enum order0_pcp_flow flow,
++			   enum order0_migratetype_bucket bucket)
++{
++	return ORDER0_COUNTER_PCP_BASE + flow * ORDER0_MT_NR + bucket;
++}
++
++static inline void order0_counter_add(enum order0_counter counter,
++				      unsigned long amount)
++{
++	if (amount)
++		this_cpu_add(order0_vmstat[counter], amount);
++}
++
++static inline void order0_counter_inc(enum order0_counter counter)
++{
++	this_cpu_inc(order0_vmstat[counter]);
++}
++
++static struct order0_folio_provenance *
++order0_folio_provenance_get(const struct folio *folio,
++			    struct page_ext **page_extp)
++{
++	struct page_ext *page_ext;
++
++	page_ext = page_ext_get(&folio->page);
++	if (!page_ext)
++		return NULL;
++	*page_extp = page_ext;
++	return page_ext_data(page_ext, &order0_provenance_ops);
++}
++
++static void order0_count_source(const struct folio *folio,
++				enum order0_alloc_source source)
++{
++	enum order0_migratetype_bucket bucket;
++
++	if (folio_order(folio) || source <= ORDER0_SOURCE_UNKNOWN ||
++	    source >= ORDER0_SOURCE_NR)
++		return;
++	bucket = order0_migratetype_bucket(&folio->page);
++	order0_counter_inc(order0_source_counter(source, bucket));
++}
++
++static void order0_count_cow_parent_root(const struct folio *folio,
++					 enum order0_alloc_source source)
++{
++	enum order0_migratetype_bucket bucket;
++
++	if (folio_order(folio) || source >= ORDER0_SOURCE_NR)
++		return;
++	bucket = order0_migratetype_bucket(&folio->page);
++	order0_counter_inc(order0_cow_parent_root_counter(source, bucket));
++}
++
++void order0_provenance_prepare_alloc(struct page *page, unsigned int order)
++{
++	struct page_ext *page_ext = NULL;
++	struct order0_folio_provenance *provenance;
++
++	provenance = order0_folio_provenance_get(page_folio(page), &page_ext);
++	if (provenance) {
++		provenance->root_source = ORDER0_SOURCE_UNKNOWN;
++		provenance->cow_depth = 0;
++		page_ext_put(page_ext);
++	}
++	if (!order)
++		order0_counter_inc(order0_total_counter(
++			order0_migratetype_bucket(page)));
++}
++
++void order0_provenance_record_root(struct folio *folio,
++				   enum order0_alloc_source source)
++{
++	struct page_ext *page_ext = NULL;
++	struct order0_folio_provenance *provenance;
++
++	if (source >= ORDER0_SOURCE_NR)
++		return;
++	order0_count_source(folio, source);
++	provenance = order0_folio_provenance_get(folio, &page_ext);
++	if (!provenance)
++		return;
++	provenance->root_source = source;
++	provenance->cow_depth = 0;
++	page_ext_put(page_ext);
++}
++EXPORT_SYMBOL_GPL(order0_provenance_record_root);
++
++void order0_provenance_record_cow(struct folio *new_folio,
++				  const struct folio *old_folio,
++				  enum order0_alloc_source fallback_source)
++{
++	struct page_ext *old_page_ext = NULL;
++	struct page_ext *new_page_ext = NULL;
++	struct order0_folio_provenance *old_provenance;
++	struct order0_folio_provenance *new_provenance;
++	enum order0_alloc_source root_source = fallback_source;
++	enum order0_alloc_source parent_root_source = ORDER0_SOURCE_UNKNOWN;
++	u8 cow_depth = 1;
++	u8 parent_cow_depth = 0;
++
++	if (root_source >= ORDER0_SOURCE_NR)
++		root_source = ORDER0_SOURCE_UNKNOWN;
++	order0_count_source(new_folio, ORDER0_SOURCE_WP_COW);
++	old_provenance = old_folio ?
++		order0_folio_provenance_get(old_folio, &old_page_ext) : NULL;
++	if (old_provenance &&
++	    old_provenance->root_source > ORDER0_SOURCE_UNKNOWN &&
++	    old_provenance->root_source < ORDER0_SOURCE_NR) {
++		root_source = old_provenance->root_source;
++		parent_root_source = old_provenance->root_source;
++		parent_cow_depth = old_provenance->cow_depth;
++		cow_depth = min_t(u8, parent_cow_depth + 1, 3);
++	}
++	if (old_page_ext)
++		page_ext_put(old_page_ext);
++	order0_count_cow_parent_root(new_folio, parent_root_source);
++
++	new_provenance = order0_folio_provenance_get(new_folio, &new_page_ext);
++	if (new_provenance) {
++		new_provenance->root_source = root_source;
++		new_provenance->cow_depth = cow_depth;
++		page_ext_put(new_page_ext);
++	}
++	if (folio_order(new_folio))
++		return;
++	switch (parent_cow_depth) {
++	case 0:
++		order0_counter_inc(ORDER0_COUNTER_COW_CHAIN_DEPTH_0);
++		break;
++	case 1:
++		order0_counter_inc(ORDER0_COUNTER_COW_CHAIN_DEPTH_1);
++		break;
++	case 2:
++		order0_counter_inc(ORDER0_COUNTER_COW_CHAIN_DEPTH_2);
++		break;
++	default:
++		order0_counter_inc(ORDER0_COUNTER_COW_CHAIN_DEPTH_3P);
++		break;
++	}
++}
++
++void order0_provenance_inherit_root(struct folio *new_folio,
++				    const struct folio *old_folio,
++				    enum order0_alloc_source fallback_source)
++{
++	struct page_ext *old_page_ext = NULL;
++	struct page_ext *new_page_ext = NULL;
++	struct order0_folio_provenance *old_provenance;
++	struct order0_folio_provenance *new_provenance;
++	enum order0_alloc_source root_source = fallback_source;
++	u8 cow_depth = 0;
++
++	if (root_source >= ORDER0_SOURCE_NR)
++		root_source = ORDER0_SOURCE_UNKNOWN;
++	old_provenance = old_folio ?
++		order0_folio_provenance_get(old_folio, &old_page_ext) : NULL;
++	if (old_provenance &&
++	    old_provenance->root_source > ORDER0_SOURCE_UNKNOWN &&
++	    old_provenance->root_source < ORDER0_SOURCE_NR) {
++		root_source = old_provenance->root_source;
++		cow_depth = old_provenance->cow_depth;
++	}
++	if (old_page_ext)
++		page_ext_put(old_page_ext);
++
++	new_provenance = order0_folio_provenance_get(new_folio, &new_page_ext);
++	if (new_provenance) {
++		new_provenance->root_source = root_source;
++		new_provenance->cow_depth = cow_depth;
++		page_ext_put(new_page_ext);
++	}
++}
++
++void order0_provenance_note_cow_mthp_success(void)
++{
++	order0_counter_inc(ORDER0_COUNTER_COW_MTHP_SUCCESS);
++}
++
++void order0_provenance_note_cow_mthp_fallback(void)
++{
++	order0_counter_inc(ORDER0_COUNTER_COW_MTHP_FALLBACK);
++}
++
++void order0_provenance_note_cow_mthp_vma_span_fallback(void)
++{
++	order0_counter_inc(ORDER0_COUNTER_COW_MTHP_VMA_SPAN_FALLBACK);
++}
++
++void order0_provenance_note_partial_unmap_split(void)
++{
++	order0_counter_inc(ORDER0_COUNTER_SPLIT_PARTIAL_UNMAP);
++}
++
++static void order0_pcp_account(struct zone *zone, int migratetype,
++				unsigned long nr_pages, long delta,
++				enum order0_pcp_flow flow)
++{
++	enum order0_migratetype_bucket bucket;
++
++	if (!nr_pages)
++		return;
++	bucket = order0_migratetype_bucket_from_value(migratetype);
++	mod_zone_page_state(zone, order0_pcp_zone_items[bucket], delta);
++	order0_counter_add(order0_pcp_counter(flow, bucket), nr_pages);
++}
++
++void order0_provenance_pcp_refill(struct zone *zone, int migratetype,
++				  unsigned long nr_pages)
++{
++	order0_pcp_account(zone, migratetype, nr_pages, nr_pages, ORDER0_PCP_REFILL);
++}
++
++void order0_provenance_pcp_free(struct zone *zone, int migratetype,
++				unsigned long nr_pages)
++{
++	order0_pcp_account(zone, migratetype, nr_pages, nr_pages, ORDER0_PCP_FREE);
++}
++
++void order0_provenance_pcp_alloc(struct zone *zone, int migratetype,
++				 unsigned long nr_pages)
++{
++	order0_pcp_account(zone, migratetype, nr_pages, -nr_pages, ORDER0_PCP_ALLOC);
++}
++
++void order0_provenance_pcp_drain(struct zone *zone, int migratetype,
++				 unsigned long nr_pages)
++{
++	order0_pcp_account(zone, migratetype, nr_pages, -nr_pages, ORDER0_PCP_DRAIN);
++}
++
++static unsigned long order0_counter_sum(enum order0_counter counter)
++{
++	unsigned long total = 0;
++	int cpu;
++
++	for_each_possible_cpu(cpu)
++		total += data_race(per_cpu(order0_vmstat[counter], cpu));
++	return total;
++}
++
++static void order0_vmstat_print(struct seq_file *m, const char *name,
++				 enum order0_counter counter)
++{
++	seq_printf(m, "%s %lu\n", name, order0_counter_sum(counter));
++}
++
++void order0_provenance_vmstat_show(struct seq_file *m)
++{
++	int bucket;
++	int source;
++	int flow;
++
++	for (bucket = 0; bucket < ORDER0_MT_NR; bucket++)
++		seq_printf(m, "order0_alloc_total_%s %lu\n",
++			   order0_migratetype_names[bucket],
++			   order0_counter_sum(order0_total_counter(bucket)));
++	for (source = ORDER0_SOURCE_COW_FAULT; source < ORDER0_SOURCE_NR; source++)
++		for (bucket = 0; bucket < ORDER0_MT_NR; bucket++)
++			seq_printf(m, "order0_src_%s_%s %lu\n",
++				   order0_source_names[source],
++				   order0_migratetype_names[bucket],
++				   order0_counter_sum(order0_source_counter(source, bucket)));
++	for (source = ORDER0_SOURCE_UNKNOWN; source < ORDER0_SOURCE_NR; source++)
++		for (bucket = 0; bucket < ORDER0_MT_NR; bucket++)
++			seq_printf(m, "order0_cow_parent_root_%s_%s %lu\n",
++				   order0_source_names[source],
++				   order0_migratetype_names[bucket],
++				   order0_counter_sum(order0_cow_parent_root_counter(
++					   source, bucket)));
++	order0_vmstat_print(m, "order0_cow_mthp_success",
++			    ORDER0_COUNTER_COW_MTHP_SUCCESS);
++	order0_vmstat_print(m, "order0_cow_mthp_fallback",
++			    ORDER0_COUNTER_COW_MTHP_FALLBACK);
++	order0_vmstat_print(m, "order0_cow_mthp_vma_span_fallback",
++			    ORDER0_COUNTER_COW_MTHP_VMA_SPAN_FALLBACK);
++	order0_vmstat_print(m, "order0_cow_chain_depth_0",
++			    ORDER0_COUNTER_COW_CHAIN_DEPTH_0);
++	order0_vmstat_print(m, "order0_cow_chain_depth_1",
++			    ORDER0_COUNTER_COW_CHAIN_DEPTH_1);
++	order0_vmstat_print(m, "order0_cow_chain_depth_2",
++			    ORDER0_COUNTER_COW_CHAIN_DEPTH_2);
++	order0_vmstat_print(m, "order0_cow_chain_depth_3p",
++			    ORDER0_COUNTER_COW_CHAIN_DEPTH_3P);
++	order0_vmstat_print(m, "order0_split_partial_unmap",
++			    ORDER0_COUNTER_SPLIT_PARTIAL_UNMAP);
++	for (flow = 0; flow < ORDER0_PCP_FLOW_NR; flow++)
++		for (bucket = 0; bucket < ORDER0_MT_NR; bucket++)
++			seq_printf(m, "order0_pcp_%s_%s %lu\n",
++				   order0_pcp_flow_names[flow],
++				   order0_migratetype_names[bucket],
++				   order0_counter_sum(order0_pcp_counter(flow, bucket)));
++}
+diff --git a/mm/page_ext.c b/mm/page_ext.c
+index df1c8b7b4437..6979ca1e9604 100644
+--- a/mm/page_ext.c
++++ b/mm/page_ext.c
+@@ -9,6 +9,7 @@
+ #include <linux/page_owner.h>
+ #include <linux/page_idle.h>
+ #include <linux/page_table_check.h>
++#include <linux/order0_provenance.h>
+ #include <linux/rcupdate.h>
+ #include <linux/pgalloc_tag.h>
+ 
+@@ -77,6 +78,9 @@ static struct page_ext_operations page_idle_ops __initdata = {
+ #endif
+ 
+ static struct page_ext_operations *page_ext_ops[] __initdata = {
++#ifdef CONFIG_MTHP_ORDER0_PROVENANCE
++	&order0_provenance_ops,
++#endif
+ #ifdef CONFIG_PAGE_OWNER
+ 	&page_owner_ops,
+ #endif
+diff --git a/mm/vmstat.c b/mm/vmstat.c
+index 459b54418405..b10a7bd8064c 100644
+--- a/mm/vmstat.c
++++ b/mm/vmstat.c
+@@ -18,6 +18,7 @@
+ #include <linux/cpu.h>
+ #include <linux/cpumask.h>
+ #include <linux/vmstat.h>
++#include <linux/order0_provenance.h>
+ #include <linux/proc_fs.h>
+ #include <linux/seq_file.h>
+ #include <linux/debugfs.h>
+@@ -1210,6 +1211,9 @@ const char * const vmstat_text[] = {
+ 	[I(NR_ZSPAGES)]				= "nr_zspages",
+ #endif
+ 	[I(NR_FREE_CMA_PAGES)]			= "nr_free_cma",
++	[I(NR_PCP_ORDER0_MOVABLE)]		= "nr_pcp_order0_movable",
++	[I(NR_PCP_ORDER0_UNMOVABLE)]		= "nr_pcp_order0_unmovable",
++	[I(NR_PCP_ORDER0_OTHER)]			= "nr_pcp_order0_other",
+ #ifdef CONFIG_UNACCEPTED_MEMORY
+ 	[I(NR_UNACCEPTED)]			= "nr_unaccepted",
+ #endif
+@@ -1987,6 +1991,7 @@ static int vmstat_show(struct seq_file *m, void *arg)
+ 		 * breaking userspace which might depend on them being present.
+ 		 */
+ 		seq_puts(m, "nr_unstable 0\n");
++		order0_provenance_vmstat_show(m);
+ 	}
+ 	return 0;
+ }
+-- 
+2.43.0
+
+From dc103297b71e49be30be7e4dcc94a9890825c275 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Mon, 3 Aug 2026 16:54:19 +0800
+Subject: [PATCH] mm: wire order-0 provenance into allocator lifecycle
+
+Change-Id: Idd2bd1ebc45b9345a79c997e02c7d9c636967c24
+---
+ mm/page_alloc.c | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/mm/page_alloc.c b/mm/page_alloc.c
+index 5799aaabac8f..7f6da8638f87 100644
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -57,6 +57,7 @@
+ #include <linux/delayacct.h>
+ #include <linux/cacheinfo.h>
+ #include <linux/pgalloc_tag.h>
++#include <linux/order0_provenance.h>
+ #include <asm/div64.h>
+ #include "internal.h"
+ #include "shuffle.h"
+@@ -1488,6 +1489,8 @@ static void free_pcppages_bulk(struct zone *zone, int count,
+ 			list_del(&page->pcp_list);
+ 			count -= nr_pages;
+ 			pcp->count -= nr_pages;
++			if (!order)
++				order0_provenance_pcp_drain(zone, mt, nr_pages);
+ 
+ 			__free_one_page(page, pfn, zone, order, mt, FPI_NONE);
+ 			trace_mm_page_pcpu_drain(page, order, mt);
+@@ -1850,6 +1853,7 @@ inline void post_alloc_hook(struct page *page, unsigned int order,
+ 	set_page_owner(page, order, gfp_flags);
+ 	page_table_check_alloc(page, order);
+ 	pgalloc_tag_add(page, current, 1 << order);
++	order0_provenance_prepare_alloc(page, order);
+ }
+ 
+ static void prep_new_page(struct page *page, unsigned int order, gfp_t gfp_flags,
+@@ -2833,6 +2837,9 @@ static void free_frozen_page_commit(struct zone *zone,
+ 	pindex = order_to_pindex(migratetype, order);
+ 	list_add(&page->pcp_list, &pcp->lists[pindex]);
+ 	pcp->count += 1 << order;
++	if (!order)
++		order0_provenance_pcp_free(zone,
++			get_pfnblock_migratetype(page, page_to_pfn(page)), 1);
+ 
+ 	batch = READ_ONCE(pcp->batch);
+ 	/*
+@@ -3272,6 +3279,14 @@ struct page *__rmqueue_pcplist(struct zone *zone, unsigned int order,
+ 					migratetype, alloc_flags);
+ 
+ 			pcp->count += alloced << order;
++			if (!order) {
++				struct page *pcp_page;
++
++				list_for_each_entry(pcp_page, list, pcp_list)
++					order0_provenance_pcp_refill(zone,
++						get_pfnblock_migratetype(pcp_page,
++							page_to_pfn(pcp_page)), 1);
++			}
+ 			if (unlikely(list_empty(list)))
+ 				return NULL;
+ 		}
+@@ -3279,6 +3294,9 @@ struct page *__rmqueue_pcplist(struct zone *zone, unsigned int order,
+ 		page = list_first_entry(list, struct page, pcp_list);
+ 		list_del(&page->pcp_list);
+ 		pcp->count -= 1 << order;
++		if (!order)
++			order0_provenance_pcp_alloc(zone,
++				get_pfnblock_migratetype(page, page_to_pfn(page)), 1);
+ 	} while (check_new_pages(page, order));
+ 
+ 	return page;
+-- 
+2.43.0
+
+From 082896c10b5929064c0edee6e12540f03419d58d Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Mon, 3 Aug 2026 16:55:51 +0800
+Subject: [PATCH] mm: tag order-0 allocation sources
+
+Change-Id: I42bb683681464d8da9fa22304c6132f4feaee98d
+---
+ include/linux/mm.h      |  4 ++++
+ include/linux/pagemap.h |  6 +++++-
+ mm/filemap.c            |  8 +++++---
+ mm/huge_memory.c        |  7 ++++++-
+ mm/memory.c             | 30 +++++++++++++++++++++++++++---
+ mm/mmu_gather.c         |  5 +++++
+ mm/percpu-vm.c          |  2 ++
+ mm/slub.c               |  2 ++
+ mm/swap_state.c         |  2 ++
+ mm/userfaultfd.c        |  4 ++++
+ mm/zsmalloc.c           |  4 ++++
+ 11 files changed, 66 insertions(+), 8 deletions(-)
+
+diff --git a/include/linux/mm.h b/include/linux/mm.h
+index 7c79b3369b82..dda11cefe43a 100644
+--- a/include/linux/mm.h
++++ b/include/linux/mm.h
+@@ -5,6 +5,7 @@
+ #include <linux/errno.h>
+ #include <linux/mmdebug.h>
+ #include <linux/gfp.h>
++#include <linux/order0_provenance.h>
+ #include <linux/pgalloc_tag.h>
+ #include <linux/bug.h>
+ #include <linux/list.h>
+@@ -2986,6 +2987,9 @@ static inline struct ptdesc *pagetable_alloc_noprof(gfp_t gfp, unsigned int orde
+ {
+ 	struct page *page = alloc_pages_noprof(gfp | __GFP_COMP, order);
+ 
++	if (page && !order)
++		order0_provenance_record_root(page_folio(page),
++					      ORDER0_SOURCE_PGTABLE);
+ 	return page_ptdesc(page);
+ }
+ #define pagetable_alloc(...)	alloc_hooks(pagetable_alloc_noprof(__VA_ARGS__))
+diff --git a/include/linux/pagemap.h b/include/linux/pagemap.h
+index 7274a86b4871..3cd33da0bab5 100644
+--- a/include/linux/pagemap.h
++++ b/include/linux/pagemap.h
+@@ -658,7 +658,11 @@ struct folio *filemap_alloc_folio_noprof(gfp_t gfp, unsigned int order);
+ #else
+ static inline struct folio *filemap_alloc_folio_noprof(gfp_t gfp, unsigned int order)
+ {
+-	return folio_alloc_noprof(gfp, order);
++	struct folio *folio = folio_alloc_noprof(gfp, order);
++
++	if (folio)
++		order0_provenance_record_root(folio, ORDER0_SOURCE_FILECACHE);
++	return folio;
+ }
+ #endif
+ 
+diff --git a/mm/filemap.c b/mm/filemap.c
+index 41741b9c351a..d778ba25a95b 100644
+--- a/mm/filemap.c
++++ b/mm/filemap.c
+@@ -1014,10 +1014,12 @@ struct folio *filemap_alloc_folio_noprof(gfp_t gfp, unsigned int order)
+ 			n = cpuset_mem_spread_node();
+ 			folio = __folio_alloc_node_noprof(gfp, order, n);
+ 		} while (!folio && read_mems_allowed_retry(cpuset_mems_cookie));
+-
+-		return folio;
++	} else {
++		folio = folio_alloc_noprof(gfp, order);
+ 	}
+-	return folio_alloc_noprof(gfp, order);
++	if (folio)
++		order0_provenance_record_root(folio, ORDER0_SOURCE_FILECACHE);
++	return folio;
+ }
+ EXPORT_SYMBOL(filemap_alloc_folio_noprof);
+ #endif
+diff --git a/mm/huge_memory.c b/mm/huge_memory.c
+index e59edb77a0e0..990674a62cb4 100644
+--- a/mm/huge_memory.c
++++ b/mm/huge_memory.c
+@@ -39,6 +39,7 @@
+ #include <linux/compat.h>
+ #include <linux/pgalloc_tag.h>
+ #include <linux/pagewalk.h>
++#include <linux/order0_provenance.h>
+ 
+ #include <asm/tlb.h>
+ #include <asm/pgalloc.h>
+@@ -4189,8 +4190,10 @@ static unsigned long deferred_split_scan(struct shrinker *shrink,
+ 	list_for_each_entry_safe(folio, next, &list, _deferred_list) {
+ 		bool did_split = false;
+ 		bool underused = false;
++		bool partially_mapped;
+ 
+-		if (!folio_test_partially_mapped(folio)) {
++		partially_mapped = folio_test_partially_mapped(folio);
++		if (!partially_mapped) {
+ 			/*
+ 			 * See try_to_map_unused_to_zeropage(): we cannot
+ 			 * optimize zero-filled pages after splitting an
+@@ -4207,6 +4210,8 @@ static unsigned long deferred_split_scan(struct shrinker *shrink,
+ 		this_cpu_write(folio_split_reason, FSR_DEFERRED);
+ 		if (!split_folio_to_list(folio, NULL)) {
+ 			did_split = true;
++			if (partially_mapped)
++				order0_provenance_note_partial_unmap_split();
+ 			if (underused)
+ 				count_vm_event(THP_UNDERUSED_SPLIT_PAGE);
+ 			split++;
+diff --git a/mm/memory.c b/mm/memory.c
+index a54e82b4f9cb..b02e345c4de3 100644
+--- a/mm/memory.c
++++ b/mm/memory.c
+@@ -41,6 +41,7 @@
+ 
+ #include <linux/kernel_stat.h>
+ #include <linux/mm.h>
++#include <linux/order0_provenance.h>
+ #include <linux/mm_inline.h>
+ #include <linux/sched/mm.h>
+ #include <linux/sched/numa_balancing.h>
+@@ -3682,6 +3683,8 @@ static vm_fault_t wp_page_copy(struct vm_fault *vmf)
+ 	new_folio = folio_prealloc(mm, vma, vmf->address, pfn_is_zero);
+ 	if (!new_folio)
+ 		goto oom;
++	order0_provenance_record_cow(new_folio, old_folio,
++				     ORDER0_SOURCE_WP_COW);
+ 
+ 	if (!pfn_is_zero) {
+ 		int err;
+@@ -3924,6 +3927,7 @@ static vm_fault_t wp_page_copy_mthp(struct vm_fault *vmf,
+ 		return VM_FAULT_FALLBACK;
+ 	if (cow_end <= cow_addr || cow_addr < vma->vm_start ||
+ 	    cow_end > vma->vm_end) {
++		order0_provenance_note_cow_mthp_vma_span_fallback();
+ 		orders = thp_vma_allowable_orders(vma, vma->vm_flags, TVA_PAGEFAULT,
+ 						  BIT(order));
+ 
+@@ -4005,6 +4009,9 @@ static vm_fault_t wp_page_copy_mthp(struct vm_fault *vmf,
+ 			update_mmu_cache_range(vmf, vma, cow_addr, pte, nr_pages);
+ 			folio_remove_rmap_ptes(old_folio, folio_page(old_folio, 0),
+ 					       nr_pages, vma);
++			order0_provenance_record_cow(new_folio, old_folio,
++						     ORDER0_SOURCE_WP_COW);
++			order0_provenance_note_cow_mthp_success();
+ 			new_folio = NULL;
+ 			page_copied = true;
+ 		} else {
+@@ -4384,6 +4391,8 @@ static vm_fault_t do_wp_page(struct vm_fault *vmf)
+ 	if (folio && folio_test_ksm(folio))
+ 		count_vm_event(COW_KSM);
+ #endif
++	if (cow_mthp_fallback)
++		order0_provenance_note_cow_mthp_fallback();
+ 	ret = wp_page_copy(vmf);
+ 
+ 	return ret;
+@@ -4798,8 +4807,11 @@ static struct folio *alloc_swap_folio(struct vm_fault *vmf)
+ 		folio = vma_alloc_folio(gfp, order, vma, addr);
+ 		if (folio) {
+ 			if (!mem_cgroup_swapin_charge_folio(folio, vma->vm_mm,
+-							    gfp, entry))
++							    gfp, entry)) {
++				order0_provenance_record_root(folio,
++							      ORDER0_SOURCE_SWAPIN);
+ 				return folio;
++			}
+ 			count_mthp_stat(order, MTHP_STAT_SWPIN_FALLBACK_CHARGE);
+ 			folio_put(folio);
+ 		}
+@@ -4808,12 +4820,19 @@ static struct folio *alloc_swap_folio(struct vm_fault *vmf)
+ 	}
+ 
+ fallback:
+-	return __alloc_swap_folio(vmf);
++	folio = __alloc_swap_folio(vmf);
++	if (folio)
++		order0_provenance_record_root(folio, ORDER0_SOURCE_SWAPIN);
++	return folio;
+ }
+ #else /* !CONFIG_TRANSPARENT_HUGEPAGE */
+ static struct folio *alloc_swap_folio(struct vm_fault *vmf)
+ {
+-	return __alloc_swap_folio(vmf);
++	struct folio *folio = __alloc_swap_folio(vmf);
++
++	if (folio)
++		order0_provenance_record_root(folio, ORDER0_SOURCE_SWAPIN);
++	return folio;
+ }
+ #endif /* CONFIG_TRANSPARENT_HUGEPAGE */
+ 
+@@ -5435,6 +5454,8 @@ static vm_fault_t do_anonymous_page(struct vm_fault *vmf)
+ 		return 0;
+ 	if (!folio)
+ 		goto oom;
++	order0_provenance_record_root(folio,
++				      ORDER0_SOURCE_ANON_FIRST_FAULT);
+ 
+ 	nr_pages = folio_nr_pages(folio);
+ 	addr = ALIGN_DOWN(vmf->address, nr_pages * PAGE_SIZE);
+@@ -5990,6 +6011,7 @@ static vm_fault_t do_cow_fault(struct vm_fault *vmf)
+ 	folio = folio_prealloc(vma->vm_mm, vma, vmf->address, false);
+ 	if (!folio)
+ 		return VM_FAULT_OOM;
++	order0_provenance_record_root(folio, ORDER0_SOURCE_COW_FAULT);
+ 
+ 	vmf->cow_page = &folio->page;
+ 
+@@ -5998,6 +6020,8 @@ static vm_fault_t do_cow_fault(struct vm_fault *vmf)
+ 		goto uncharge_out;
+ 	if (ret & VM_FAULT_DONE_COW)
+ 		return ret;
++	order0_provenance_inherit_root(folio, page_folio(vmf->page),
++				       ORDER0_SOURCE_COW_FAULT);
+ 
+ 	if (copy_mc_user_highpage(vmf->cow_page, vmf->page, vmf->address, vma)) {
+ 		ret = VM_FAULT_HWPOISON;
+diff --git a/mm/mmu_gather.c b/mm/mmu_gather.c
+index 374aa6f021c6..7bf37a83a7e5 100644
+--- a/mm/mmu_gather.c
++++ b/mm/mmu_gather.c
+@@ -9,6 +9,7 @@
+ #include <linux/smp.h>
+ #include <linux/swap.h>
+ #include <linux/rmap.h>
++#include <linux/order0_provenance.h>
+ 
+ #include <asm/pgalloc.h>
+ #include <asm/tlb.h>
+@@ -35,6 +36,8 @@ static bool tlb_next_batch(struct mmu_gather *tlb)
+ 	batch = (void *)__get_free_page(GFP_NOWAIT);
+ 	if (!batch)
+ 		return false;
++	order0_provenance_record_root(page_folio(virt_to_page(batch)),
++				      ORDER0_SOURCE_TLB_GATHER);
+ 
+ 	tlb->batch_count++;
+ 	batch->next = NULL;
+@@ -370,6 +373,8 @@ void tlb_remove_table(struct mmu_gather *tlb, void *table)
+ 			tlb_remove_table_one(table);
+ 			return;
+ 		}
++		order0_provenance_record_root(page_folio(virt_to_page(*batch)),
++					      ORDER0_SOURCE_TLB_GATHER);
+ 		(*batch)->nr = 0;
+ 	}
+ 
+diff --git a/mm/percpu-vm.c b/mm/percpu-vm.c
+index cd69caf6aa8d..2670f03960be 100644
+--- a/mm/percpu-vm.c
++++ b/mm/percpu-vm.c
+@@ -95,6 +95,8 @@ static int pcpu_alloc_pages(struct pcpu_chunk *chunk,
+ 			*pagep = alloc_pages_node(cpu_to_node(cpu), gfp, 0);
+ 			if (!*pagep)
+ 				goto err;
++			order0_provenance_record_root(page_folio(*pagep),
++						      ORDER0_SOURCE_PERCPU_BUFFER);
+ 		}
+ 	}
+ 	return 0;
+diff --git a/mm/slub.c b/mm/slub.c
+index f3857919a9ad..b26331eb2c59 100644
+--- a/mm/slub.c
++++ b/mm/slub.c
+@@ -40,6 +40,7 @@
+ #include <linux/prefetch.h>
+ #include <linux/memcontrol.h>
+ #include <linux/random.h>
++#include <linux/order0_provenance.h>
+ #include <kunit/test.h>
+ #include <kunit/test-bug.h>
+ #include <linux/sort.h>
+@@ -3091,6 +3092,7 @@ static inline struct slab *alloc_slab_page(gfp_t flags, int node,
+ 
+ 	if (!folio)
+ 		return NULL;
++	order0_provenance_record_root(folio, ORDER0_SOURCE_SLAB);
+ 
+ 	slab = folio_slab(folio);
+ 	__folio_set_slab(folio);
+diff --git a/mm/swap_state.c b/mm/swap_state.c
+index f4980dde5394..31d39c0f0173 100644
+--- a/mm/swap_state.c
++++ b/mm/swap_state.c
+@@ -440,6 +440,8 @@ struct folio *__read_swap_cache_async(swp_entry_t entry, gfp_t gfp_mask,
+ 			new_folio = folio_alloc_mpol(gfp_mask, 0, mpol, ilx, numa_node_id());
+ 			if (!new_folio)
+ 				goto put_and_return;
++			order0_provenance_record_root(new_folio,
++					      ORDER0_SOURCE_SWAPIN);
+ 		}
+ 
+ 		/*
+diff --git a/mm/userfaultfd.c b/mm/userfaultfd.c
+index acc5ee6e138f..8f71c65719da 100644
+--- a/mm/userfaultfd.c
++++ b/mm/userfaultfd.c
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include <linux/mm.h>
++#include <linux/order0_provenance.h>
+ #include <linux/huge_mm.h>
+ #include <linux/init.h>
+ #include <linux/moduleparam.h>
+@@ -331,6 +332,7 @@ static ssize_t mfill_atomic_pte_order2(pmd_t *dst_pmd,
+ 	if (!folio) {
+ 		return 0;
+ 	}
++	order0_provenance_record_root(folio, ORDER0_SOURCE_UFFD_MFILL);
+ 
+ 	if (is_copy) {
+ 		ret = mfill_atomic_copy_order2_folio(folio, src_addr);
+@@ -405,6 +407,7 @@ static int mfill_atomic_pte_copy(pmd_t *dst_pmd,
+ 					dst_addr);
+ 		if (!folio)
+ 			goto out;
++		order0_provenance_record_root(folio, ORDER0_SOURCE_UFFD_MFILL);
+ 
+ 		kaddr = kmap_local_folio(folio, 0);
+ 		/*
+@@ -474,6 +477,7 @@ static int mfill_atomic_pte_zeroed_folio(pmd_t *dst_pmd,
+ 	folio = vma_alloc_zeroed_movable_folio(dst_vma, dst_addr);
+ 	if (!folio)
+ 		return ret;
++	order0_provenance_record_root(folio, ORDER0_SOURCE_UFFD_MFILL);
+ 
+ 	if (mem_cgroup_charge(folio, dst_vma->vm_mm, GFP_KERNEL))
+ 		goto out_put;
+diff --git a/mm/zsmalloc.c b/mm/zsmalloc.c
+index b285266d4e1e..2f663dd420ba 100644
+--- a/mm/zsmalloc.c
++++ b/mm/zsmalloc.c
+@@ -30,6 +30,7 @@
+ #include <linux/highmem.h>
+ #include <linux/string.h>
+ #include <linux/slab.h>
++#include <linux/order0_provenance.h>
+ #include <linux/spinlock.h>
+ #include <linux/sprintf.h>
+ #include <linux/shrinker.h>
+@@ -1063,6 +1064,9 @@ static struct zspage *alloc_zspage(struct zs_pool *pool,
+ 			return NULL;
+ 		}
+ 		__zpdesc_set_zsmalloc(zpdesc);
++		if (!order)
++			order0_provenance_record_root(page_folio(zpdesc_page(zpdesc)),
++						      ORDER0_SOURCE_ZSMALLOC);
+ 
+ 		zpdesc_inc_zone_page_state(zpdesc);
+ 		zpdescs[i] = zpdesc;
+-- 
+2.43.0
+
+From 5315e3ef609d6c47acd789bf4a2935e121b00aba Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Mon, 3 Aug 2026 16:56:43 +0800
+Subject: [PATCH] drm/virtio: identify order-0 backing shmem folios
+
+Change-Id: I356351e3e91b4484bb9b1bb4f1b5fd1ed3a0497b
+---
+ drivers/gpu/drm/virtio/virtgpu_object.c |  3 +++
+ include/linux/shmem_fs.h                |  4 ++++
+ mm/shmem.c                              | 18 ++++++++++++++++++
+ 3 files changed, 25 insertions(+)
+
+diff --git a/drivers/gpu/drm/virtio/virtgpu_object.c b/drivers/gpu/drm/virtio/virtgpu_object.c
+index e6363c887500..ea32b57737e9 100644
+--- a/drivers/gpu/drm/virtio/virtgpu_object.c
++++ b/drivers/gpu/drm/virtio/virtgpu_object.c
+@@ -24,6 +24,7 @@
+  */
+ 
+ #include <linux/dma-mapping.h>
++#include <linux/shmem_fs.h>
+ #include <linux/moduleparam.h>
+ 
+ #include "virtgpu_drv.h"
+@@ -218,6 +219,8 @@ int virtio_gpu_object_create(struct virtio_gpu_device *vgdev,
+ 	shmem_obj = drm_gem_shmem_create(vgdev->ddev, params->size);
+ 	if (IS_ERR(shmem_obj))
+ 		return PTR_ERR(shmem_obj);
++	shmem_set_order0_source(shmem_obj->base.filp,
++			       ORDER0_SOURCE_VIRTIO_DRM_SHMEM);
+ 	bo = gem_to_virtio_gpu_obj(&shmem_obj->base);
+ 
+ 	ret = virtio_gpu_resource_id_get(vgdev, &bo->hw_res_handle);
+diff --git a/include/linux/shmem_fs.h b/include/linux/shmem_fs.h
+index 0e47465ef0fd..2756a0aab06a 100644
+--- a/include/linux/shmem_fs.h
++++ b/include/linux/shmem_fs.h
+@@ -10,6 +10,7 @@
+ #include <linux/xattr.h>
+ #include <linux/fs_parser.h>
+ #include <linux/userfaultfd_k.h>
++#include <linux/order0_provenance.h>
+ 
+ struct swap_iocb;
+ 
+@@ -23,6 +24,7 @@ struct shmem_inode_info {
+ 	spinlock_t		lock;
+ 	unsigned int		seals;		/* shmem seals */
+ 	unsigned long		flags;
++	u8			order0_source;
+ 	unsigned long		alloced;	/* data pages alloced to file */
+ 	unsigned long		swapped;	/* subtotal assigned to swap */
+ 	union {
+@@ -94,6 +96,8 @@ extern struct file *shmem_kernel_file_setup(const char *name, loff_t size,
+ 					    unsigned long flags);
+ extern struct file *shmem_file_setup_with_mnt(struct vfsmount *mnt,
+ 		const char *name, loff_t size, unsigned long flags);
++extern void shmem_set_order0_source(struct file *file,
++				   enum order0_alloc_source source);
+ extern int shmem_zero_setup(struct vm_area_struct *);
+ extern unsigned long shmem_get_unmapped_area(struct file *, unsigned long addr,
+ 		unsigned long len, unsigned long pgoff, unsigned long flags);
+diff --git a/mm/shmem.c b/mm/shmem.c
+index ab24d671c2dd..9c484ff80209 100644
+--- a/mm/shmem.c
++++ b/mm/shmem.c
+@@ -30,6 +30,7 @@
+ #include <linux/file.h>
+ #include <linux/fileattr.h>
+ #include <linux/mm.h>
++#include <linux/order0_provenance.h>
+ #include <linux/random.h>
+ #include <linux/sched/signal.h>
+ #include <linux/export.h>
+@@ -1875,10 +1876,27 @@ static struct folio *shmem_alloc_folio(gfp_t gfp, int order,
+ 	mpol = shmem_get_pgoff_policy(info, index, order, &ilx);
+ 	folio = folio_alloc_mpol(gfp, order, mpol, ilx, numa_node_id());
+ 	mpol_cond_put(mpol);
++	if (folio) {
++		enum order0_alloc_source source = READ_ONCE(info->order0_source);
++
++		if (source == ORDER0_SOURCE_UNKNOWN || source >= ORDER0_SOURCE_NR)
++			source = ORDER0_SOURCE_SHMEM;
++		order0_provenance_record_root(folio, source);
++	}
+ 
+ 	return folio;
+ }
+ 
++void shmem_set_order0_source(struct file *file,
++			     enum order0_alloc_source source)
++{
++	if (!file || source >= ORDER0_SOURCE_NR)
++		return;
++
++	WRITE_ONCE(SHMEM_I(file_inode(file))->order0_source, source);
++}
++EXPORT_SYMBOL_GPL(shmem_set_order0_source);
++
+ static struct folio *shmem_alloc_and_add_folio(struct vm_fault *vmf,
+ 		gfp_t gfp, struct inode *inode, pgoff_t index,
+ 		struct mm_struct *fault_mm, unsigned long orders)
+-- 
+2.43.0
+
+From ea9e66f67d917b0814db9e8bd6b2dec180b687e5 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Mon, 3 Aug 2026 16:57:15 +0800
+Subject: [PATCH] fs: tag order-0 pipe buffer allocations
+
+Change-Id: Ibd538a8991a5ccb7906f02edf65c86b66cfcfff4
+---
+ fs/pipe.c | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/fs/pipe.c b/fs/pipe.c
+index 2d0fed2ecbfd..6b90b9273117 100644
+--- a/fs/pipe.c
++++ b/fs/pipe.c
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include <linux/mm.h>
++#include <linux/order0_provenance.h>
+ #include <linux/file.h>
+ #include <linux/poll.h>
+ #include <linux/slab.h>
+@@ -113,15 +114,21 @@ void pipe_double_lock(struct pipe_inode_info *pipe1,
+ 
+ static struct page *anon_pipe_get_page(struct pipe_inode_info *pipe)
+ {
++	struct page *page;
++
+ 	for (int i = 0; i < ARRAY_SIZE(pipe->tmp_page); i++) {
+ 		if (pipe->tmp_page[i]) {
+-			struct page *page = pipe->tmp_page[i];
++			page = pipe->tmp_page[i];
+ 			pipe->tmp_page[i] = NULL;
+ 			return page;
+ 		}
+ 	}
+ 
+-	return alloc_page(GFP_HIGHUSER | __GFP_ACCOUNT);
++	page = alloc_page(GFP_HIGHUSER | __GFP_ACCOUNT);
++	if (page)
++		order0_provenance_record_root(page_folio(page),
++					      ORDER0_SOURCE_PIPE_BUFFER);
++	return page;
+ }
+ 
+ static void anon_pipe_put_page(struct pipe_inode_info *pipe,
+-- 
+2.43.0
+
+From 845efaf794b4564f593b66fa12b56d3d119c5e2e Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Mon, 3 Aug 2026 16:58:05 +0800
+Subject: [PATCH] binder: tag order-0 buffer allocations
+
+Change-Id: I25e67bbffd983115c0d7687771d16573aa7aff9c
+---
+ drivers/android/binder_alloc.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/drivers/android/binder_alloc.c b/drivers/android/binder_alloc.c
+index 979c96b74cad..0429a6178b21 100644
+--- a/drivers/android/binder_alloc.c
++++ b/drivers/android/binder_alloc.c
+@@ -22,6 +22,7 @@
+ #include <asm/cacheflush.h>
+ #include <linux/uaccess.h>
+ #include <linux/highmem.h>
++#include <linux/order0_provenance.h>
+ #include <linux/sizes.h>
+ #include <kunit/visibility.h>
+ #include "binder_alloc.h"
+@@ -287,6 +288,8 @@ static struct page *binder_page_alloc(struct binder_alloc *alloc,
+ 	page = alloc_page(GFP_KERNEL | __GFP_HIGHMEM | __GFP_ZERO);
+ 	if (!page)
+ 		return NULL;
++	order0_provenance_record_root(page_folio(page),
++				      ORDER0_SOURCE_BINDER_BUFFER);
+ 
+ 	/* allocate and install shrinker metadata under page->private */
+ 	mdata = kzalloc(sizeof(*mdata), GFP_KERNEL);
+-- 
+2.43.0
+
+From 941d6e9471470f8efc1c52900504e4d1afe662d8 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 00:37:39 +0800
+Subject: [PATCH] mm: classify order-0 COW parent provenance failures
+
+Change-Id: Ia78f5fee137f7a93c5accdd187215bafdb0eaa82
+---
+ mm/order0_provenance.c | 110 +++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 107 insertions(+), 3 deletions(-)
+
+diff --git a/mm/order0_provenance.c b/mm/order0_provenance.c
+index 7ea3f0f01e72..18853ffb1ce3 100644
+--- a/mm/order0_provenance.c
++++ b/mm/order0_provenance.c
+@@ -26,13 +26,33 @@ enum order0_pcp_flow {
+ 	ORDER0_PCP_FLOW_NR,
+ };
+ 
++enum order0_cow_path {
++	ORDER0_COW_PATH_WP,
++	ORDER0_COW_PATH_FAULT,
++	ORDER0_COW_PATH_NR,
++};
++
++enum order0_cow_parent_reason {
++	ORDER0_COW_PARENT_NO_FOLIO,
++	ORDER0_COW_PARENT_NO_PAGE_EXT,
++	ORDER0_COW_PARENT_ROOT_UNKNOWN,
++	ORDER0_COW_PARENT_ROOT_INVALID,
++	ORDER0_COW_PARENT_FALLBACK_ROOT,
++	ORDER0_COW_PARENT_REAL_ROOT,
++	ORDER0_COW_PARENT_REASON_NR,
++};
++
+ enum order0_counter {
+ 	ORDER0_COUNTER_TOTAL_BASE,
+ 	ORDER0_COUNTER_SOURCE_BASE = ORDER0_COUNTER_TOTAL_BASE + ORDER0_MT_NR,
+ 	ORDER0_COUNTER_COW_PARENT_ROOT_BASE = ORDER0_COUNTER_SOURCE_BASE +
+ 		(ORDER0_SOURCE_NR - 1) * ORDER0_MT_NR,
+-	ORDER0_COUNTER_COW_MTHP_SUCCESS = ORDER0_COUNTER_COW_PARENT_ROOT_BASE +
++	ORDER0_COUNTER_COW_PARENT_DIAG_BASE =
++		ORDER0_COUNTER_COW_PARENT_ROOT_BASE +
+ 		ORDER0_SOURCE_NR * ORDER0_MT_NR,
++	ORDER0_COUNTER_COW_MTHP_SUCCESS =
++		ORDER0_COUNTER_COW_PARENT_DIAG_BASE +
++		ORDER0_COW_PATH_NR * ORDER0_COW_PARENT_REASON_NR,
+ 	ORDER0_COUNTER_COW_MTHP_FALLBACK,
+ 	ORDER0_COUNTER_COW_MTHP_VMA_SPAN_FALLBACK,
+ 	ORDER0_COUNTER_COW_CHAIN_DEPTH_0,
+@@ -79,6 +99,21 @@ static const char * const order0_pcp_flow_names[ORDER0_PCP_FLOW_NR] = {
+ 	[ORDER0_PCP_DRAIN] = "drain",
+ };
+ 
++static const char * const order0_cow_path_names[ORDER0_COW_PATH_NR] = {
++	[ORDER0_COW_PATH_WP] = "wp",
++	[ORDER0_COW_PATH_FAULT] = "fault",
++};
++
++static const char * const order0_cow_parent_reason_names[
++		ORDER0_COW_PARENT_REASON_NR] = {
++	[ORDER0_COW_PARENT_NO_FOLIO] = "no_folio",
++	[ORDER0_COW_PARENT_NO_PAGE_EXT] = "no_page_ext",
++	[ORDER0_COW_PARENT_ROOT_UNKNOWN] = "root_unknown",
++	[ORDER0_COW_PARENT_ROOT_INVALID] = "root_invalid",
++	[ORDER0_COW_PARENT_FALLBACK_ROOT] = "fallback_root",
++	[ORDER0_COW_PARENT_REAL_ROOT] = "real_root",
++};
++
+ static const enum zone_stat_item order0_pcp_zone_items[ORDER0_MT_NR] = {
+ 	[ORDER0_MT_MOVABLE] = NR_PCP_ORDER0_MOVABLE,
+ 	[ORDER0_MT_UNMOVABLE] = NR_PCP_ORDER0_UNMOVABLE,
+@@ -140,6 +175,14 @@ order0_cow_parent_root_counter(enum order0_alloc_source source,
+ 	return ORDER0_COUNTER_COW_PARENT_ROOT_BASE + source * ORDER0_MT_NR + bucket;
+ }
+ 
++static inline enum order0_counter
++order0_cow_parent_diag_counter(enum order0_cow_path path,
++				       enum order0_cow_parent_reason reason)
++{
++	return ORDER0_COUNTER_COW_PARENT_DIAG_BASE +
++		path * ORDER0_COW_PARENT_REASON_NR + reason;
++}
++
+ static inline enum order0_counter
+ order0_pcp_counter(enum order0_pcp_flow flow,
+ 			   enum order0_migratetype_bucket bucket)
+@@ -195,6 +238,16 @@ static void order0_count_cow_parent_root(const struct folio *folio,
+ 	order0_counter_inc(order0_cow_parent_root_counter(source, bucket));
+ }
+ 
++static void order0_count_cow_parent_diagnostic(
++		const struct folio *folio, enum order0_cow_path path,
++		enum order0_cow_parent_reason reason)
++{
++	if (folio_order(folio) || path >= ORDER0_COW_PATH_NR ||
++	    reason >= ORDER0_COW_PARENT_REASON_NR)
++		return;
++	order0_counter_inc(order0_cow_parent_diag_counter(path, reason));
++}
++
+ void order0_provenance_prepare_alloc(struct page *page, unsigned int order)
+ {
+ 	struct page_ext *page_ext = NULL;
+@@ -239,6 +292,7 @@ void order0_provenance_record_cow(struct folio *new_folio,
+ 	struct order0_folio_provenance *new_provenance;
+ 	enum order0_alloc_source root_source = fallback_source;
+ 	enum order0_alloc_source parent_root_source = ORDER0_SOURCE_UNKNOWN;
++	enum order0_cow_parent_reason parent_reason;
+ 	u8 cow_depth = 1;
+ 	u8 parent_cow_depth = 0;
+ 
+@@ -255,8 +309,24 @@ void order0_provenance_record_cow(struct folio *new_folio,
+ 		parent_cow_depth = old_provenance->cow_depth;
+ 		cow_depth = min_t(u8, parent_cow_depth + 1, 3);
+ 	}
++	if (!old_folio)
++		parent_reason = ORDER0_COW_PARENT_NO_FOLIO;
++	else if (!old_provenance)
++		parent_reason = ORDER0_COW_PARENT_NO_PAGE_EXT;
++	else if (old_provenance->root_source == ORDER0_SOURCE_UNKNOWN)
++		parent_reason = ORDER0_COW_PARENT_ROOT_UNKNOWN;
++	else if (old_provenance->root_source >= ORDER0_SOURCE_NR)
++		parent_reason = ORDER0_COW_PARENT_ROOT_INVALID;
++	else if (old_provenance->root_source == ORDER0_SOURCE_COW_FAULT ||
++		 old_provenance->root_source == ORDER0_SOURCE_WP_COW)
++		parent_reason = ORDER0_COW_PARENT_FALLBACK_ROOT;
++	else
++		parent_reason = ORDER0_COW_PARENT_REAL_ROOT;
+ 	if (old_page_ext)
+ 		page_ext_put(old_page_ext);
++	if (!folio_order(new_folio))
++		order0_count_cow_parent_diagnostic(new_folio,
++				ORDER0_COW_PATH_WP, parent_reason);
+ 	order0_count_cow_parent_root(new_folio, parent_root_source);
+ 
+ 	new_provenance = order0_folio_provenance_get(new_folio, &new_page_ext);
+@@ -292,6 +362,8 @@ void order0_provenance_inherit_root(struct folio *new_folio,
+ 	struct order0_folio_provenance *old_provenance;
+ 	struct order0_folio_provenance *new_provenance;
+ 	enum order0_alloc_source root_source = fallback_source;
++	enum order0_alloc_source parent_root_source = ORDER0_SOURCE_UNKNOWN;
++	enum order0_cow_parent_reason parent_reason;
+ 	u8 cow_depth = 0;
+ 
+ 	if (root_source >= ORDER0_SOURCE_NR)
+@@ -302,10 +374,33 @@ void order0_provenance_inherit_root(struct folio *new_folio,
+ 	    old_provenance->root_source > ORDER0_SOURCE_UNKNOWN &&
+ 	    old_provenance->root_source < ORDER0_SOURCE_NR) {
+ 		root_source = old_provenance->root_source;
++		parent_root_source = old_provenance->root_source;
+ 		cow_depth = old_provenance->cow_depth;
+ 	}
++	if (!old_folio)
++		parent_reason = ORDER0_COW_PARENT_NO_FOLIO;
++	else if (!old_provenance)
++		parent_reason = ORDER0_COW_PARENT_NO_PAGE_EXT;
++	else if (old_provenance->root_source == ORDER0_SOURCE_UNKNOWN)
++		parent_reason = ORDER0_COW_PARENT_ROOT_UNKNOWN;
++	else if (old_provenance->root_source >= ORDER0_SOURCE_NR)
++		parent_reason = ORDER0_COW_PARENT_ROOT_INVALID;
++	else if (old_provenance->root_source == ORDER0_SOURCE_COW_FAULT ||
++		 old_provenance->root_source == ORDER0_SOURCE_WP_COW)
++		parent_reason = ORDER0_COW_PARENT_FALLBACK_ROOT;
++	else
++		parent_reason = ORDER0_COW_PARENT_REAL_ROOT;
+ 	if (old_page_ext)
+ 		page_ext_put(old_page_ext);
++	if (!folio_order(new_folio))
++		order0_count_cow_parent_diagnostic(new_folio,
++				ORDER0_COW_PATH_FAULT, parent_reason);
++
++	/*
++	 * do_cow_fault inherits the parent's root into per-folio metadata;
++	 * keep the same parent-root birth aggregate the wp_cow path produces.
++	 */
++	order0_count_cow_parent_root(new_folio, parent_root_source);
+ 
+ 	new_provenance = order0_folio_provenance_get(new_folio, &new_page_ext);
+ 	if (new_provenance) {
+@@ -393,6 +488,8 @@ void order0_provenance_vmstat_show(struct seq_file *m)
+ 	int bucket;
+ 	int source;
+ 	int flow;
++	int path;
++	int reason;
+ 
+ 	for (bucket = 0; bucket < ORDER0_MT_NR; bucket++)
+ 		seq_printf(m, "order0_alloc_total_%s %lu\n",
+@@ -409,8 +506,15 @@ void order0_provenance_vmstat_show(struct seq_file *m)
+ 			seq_printf(m, "order0_cow_parent_root_%s_%s %lu\n",
+ 				   order0_source_names[source],
+ 				   order0_migratetype_names[bucket],
+-				   order0_counter_sum(order0_cow_parent_root_counter(
+-					   source, bucket)));
++					   order0_counter_sum(order0_cow_parent_root_counter(
++						   source, bucket)));
++	for (path = 0; path < ORDER0_COW_PATH_NR; path++)
++		for (reason = 0; reason < ORDER0_COW_PARENT_REASON_NR; reason++)
++			seq_printf(m, "order0_cow_parent_%s_%s %lu\n",
++				   order0_cow_path_names[path],
++				   order0_cow_parent_reason_names[reason],
++				   order0_counter_sum(order0_cow_parent_diag_counter(
++					   path, reason)));
+ 	order0_vmstat_print(m, "order0_cow_mthp_success",
+ 			    ORDER0_COUNTER_COW_MTHP_SUCCESS);
+ 	order0_vmstat_print(m, "order0_cow_mthp_fallback",
+-- 
+2.43.0
+
+From cc74e4604a0f8f0c1a0dcd0ea7392e9a0fdda068 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 00:46:11 +0800
+Subject: [PATCH] mm: attribute page-fragment order-0 fallbacks
+
+Change-Id: I185a9a1e607bc352eee0a989c716cbdba2199d67
+---
+ include/linux/order0_provenance.h | 1 +
+ mm/order0_provenance.c            | 1 +
+ mm/page_frag_cache.c              | 4 ++++
+ 3 files changed, 6 insertions(+)
+
+diff --git a/include/linux/order0_provenance.h b/include/linux/order0_provenance.h
+index c20f03cf464d..13051dd16a79 100644
+--- a/include/linux/order0_provenance.h
++++ b/include/linux/order0_provenance.h
+@@ -27,6 +27,7 @@ enum order0_alloc_source {
+ 	ORDER0_SOURCE_PIPE_BUFFER,
+ 	ORDER0_SOURCE_SLAB,
+ 	ORDER0_SOURCE_ZSMALLOC,
++	ORDER0_SOURCE_PAGE_FRAG,
+ 	ORDER0_SOURCE_NR,
+ };
+ 
+diff --git a/mm/order0_provenance.c b/mm/order0_provenance.c
+index 18853ffb1ce3..f9e40fdfe416 100644
+--- a/mm/order0_provenance.c
++++ b/mm/order0_provenance.c
+@@ -90,6 +90,7 @@ static const char * const order0_source_names[ORDER0_SOURCE_NR] = {
+ 	[ORDER0_SOURCE_PIPE_BUFFER] = "pipe_buffer",
+ 	[ORDER0_SOURCE_SLAB] = "slab",
+ 	[ORDER0_SOURCE_ZSMALLOC] = "zsmalloc",
++	[ORDER0_SOURCE_PAGE_FRAG] = "page_frag",
+ };
+ 
+ static const char * const order0_pcp_flow_names[ORDER0_PCP_FLOW_NR] = {
+diff --git a/mm/page_frag_cache.c b/mm/page_frag_cache.c
+index d2423f30577e..7321a07384bb 100644
+--- a/mm/page_frag_cache.c
++++ b/mm/page_frag_cache.c
+@@ -17,6 +17,7 @@
+ #include <linux/gfp_types.h>
+ #include <linux/init.h>
+ #include <linux/mm.h>
++#include <linux/order0_provenance.h>
+ #include <linux/page_frag_cache.h>
+ #include "internal.h"
+ 
+@@ -63,6 +64,9 @@ static struct page *__page_frag_cache_refill(struct page_frag_cache *nc,
+ 		page = __alloc_pages(gfp, 0, numa_mem_id(), NULL);
+ 		order = 0;
+ 	}
++	if (page && !order)
++		order0_provenance_record_root(page_folio(page),
++					      ORDER0_SOURCE_PAGE_FRAG);
+ 
+ 	nc->encoded_page = page ?
+ 		encoded_page_create(page, order, page_is_pfmemalloc(page)) : 0;
+-- 
+2.43.0
+
+From a6f894005d79b8eb91392222fa014eb63a2aaa4d Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 00:48:14 +0800
+Subject: [PATCH] fs: attribute splice order-0 pages
+
+Change-Id: I2c53f366ac0cf0d5347423852d0b9c0307820a9b
+---
+ fs/splice.c                       | 4 ++++
+ include/linux/order0_provenance.h | 1 +
+ mm/order0_provenance.c            | 1 +
+ 3 files changed, 6 insertions(+)
+
+diff --git a/fs/splice.c b/fs/splice.c
+index d338fe56b50b..df2c611d1a8f 100644
+--- a/fs/splice.c
++++ b/fs/splice.c
+@@ -34,6 +34,7 @@
+ #include <linux/security.h>
+ #include <linux/gfp.h>
+ #include <linux/net.h>
++#include <linux/order0_provenance.h>
+ #include <linux/socket.h>
+ #include <linux/sched/signal.h>
+ 
+@@ -345,6 +346,9 @@ ssize_t copy_splice_read(struct file *in, loff_t *ppos,
+ 		kfree(bv);
+ 		return -ENOMEM;
+ 	}
++	for (i = 0; i < npages; i++)
++		order0_provenance_record_root(page_folio(pages[i]),
++					      ORDER0_SOURCE_SPLICE);
+ 
+ 	remain = len = min_t(size_t, len, npages * PAGE_SIZE);
+ 
+diff --git a/include/linux/order0_provenance.h b/include/linux/order0_provenance.h
+index 13051dd16a79..65a3635ab338 100644
+--- a/include/linux/order0_provenance.h
++++ b/include/linux/order0_provenance.h
+@@ -28,6 +28,7 @@ enum order0_alloc_source {
+ 	ORDER0_SOURCE_SLAB,
+ 	ORDER0_SOURCE_ZSMALLOC,
+ 	ORDER0_SOURCE_PAGE_FRAG,
++	ORDER0_SOURCE_SPLICE,
+ 	ORDER0_SOURCE_NR,
+ };
+ 
+diff --git a/mm/order0_provenance.c b/mm/order0_provenance.c
+index f9e40fdfe416..ff10250837ef 100644
+--- a/mm/order0_provenance.c
++++ b/mm/order0_provenance.c
+@@ -91,6 +91,7 @@ static const char * const order0_source_names[ORDER0_SOURCE_NR] = {
+ 	[ORDER0_SOURCE_SLAB] = "slab",
+ 	[ORDER0_SOURCE_ZSMALLOC] = "zsmalloc",
+ 	[ORDER0_SOURCE_PAGE_FRAG] = "page_frag",
++	[ORDER0_SOURCE_SPLICE] = "splice",
+ };
+ 
+ static const char * const order0_pcp_flow_names[ORDER0_PCP_FLOW_NR] = {
+-- 
+2.43.0
+
+From d9cb030c411cd45a38daf11f86d84c0b7e5bc08b Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 00:52:31 +0800
+Subject: [PATCH] mm: attribute KSM order-0 replacement pages
+
+Change-Id: Ia1fdf84d887b333420ca4d5ad57d4c35f2903699
+---
+ include/linux/order0_provenance.h | 1 +
+ mm/ksm.c                          | 2 ++
+ mm/order0_provenance.c            | 1 +
+ 3 files changed, 4 insertions(+)
+
+diff --git a/include/linux/order0_provenance.h b/include/linux/order0_provenance.h
+index 65a3635ab338..70151c4c745a 100644
+--- a/include/linux/order0_provenance.h
++++ b/include/linux/order0_provenance.h
+@@ -29,6 +29,7 @@ enum order0_alloc_source {
+ 	ORDER0_SOURCE_ZSMALLOC,
+ 	ORDER0_SOURCE_PAGE_FRAG,
+ 	ORDER0_SOURCE_SPLICE,
++	ORDER0_SOURCE_KSM,
+ 	ORDER0_SOURCE_NR,
+ };
+ 
+diff --git a/mm/ksm.c b/mm/ksm.c
+index c4e730409949..dff0cbf8d51b 100644
+--- a/mm/ksm.c
++++ b/mm/ksm.c
+@@ -16,6 +16,7 @@
+ #include <linux/errno.h>
+ #include <linux/mm.h>
+ #include <linux/mm_inline.h>
++#include <linux/order0_provenance.h>
+ #include <linux/fs.h>
+ #include <linux/mman.h>
+ #include <linux/sched.h>
+@@ -3092,6 +3093,7 @@ struct folio *ksm_might_need_to_copy(struct folio *folio,
+ 		new_folio = NULL;
+ 	}
+ 	if (new_folio) {
++		order0_provenance_record_root(new_folio, ORDER0_SOURCE_KSM);
+ 		if (copy_mc_user_highpage(folio_page(new_folio, 0), page,
+ 								addr, vma)) {
+ 			folio_put(new_folio);
+diff --git a/mm/order0_provenance.c b/mm/order0_provenance.c
+index ff10250837ef..9b714222d00a 100644
+--- a/mm/order0_provenance.c
++++ b/mm/order0_provenance.c
+@@ -92,6 +92,7 @@ static const char * const order0_source_names[ORDER0_SOURCE_NR] = {
+ 	[ORDER0_SOURCE_ZSMALLOC] = "zsmalloc",
+ 	[ORDER0_SOURCE_PAGE_FRAG] = "page_frag",
+ 	[ORDER0_SOURCE_SPLICE] = "splice",
++	[ORDER0_SOURCE_KSM] = "ksm",
+ };
+ 
+ static const char * const order0_pcp_flow_names[ORDER0_PCP_FLOW_NR] = {
+-- 
+2.43.0
+
+From 05749c46c3b093e2dce90a73215194834da7717c Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 00:56:55 +0800
+Subject: [PATCH] mm: attribute mempool order-0 pages
+
+Change-Id: I7475e130e7ace0665c5514632e40dc7155b25ee8
+---
+ include/linux/order0_provenance.h | 1 +
+ mm/mempool.c                      | 8 +++++++-
+ mm/order0_provenance.c            | 1 +
+ 3 files changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/include/linux/order0_provenance.h b/include/linux/order0_provenance.h
+index 70151c4c745a..453ec167a381 100644
+--- a/include/linux/order0_provenance.h
++++ b/include/linux/order0_provenance.h
+@@ -30,6 +30,7 @@ enum order0_alloc_source {
+ 	ORDER0_SOURCE_PAGE_FRAG,
+ 	ORDER0_SOURCE_SPLICE,
+ 	ORDER0_SOURCE_KSM,
++	ORDER0_SOURCE_MEMPOOL,
+ 	ORDER0_SOURCE_NR,
+ };
+ 
+diff --git a/mm/mempool.c b/mm/mempool.c
+index d7bbf1189db9..9d1cc2a7835b 100644
+--- a/mm/mempool.c
++++ b/mm/mempool.c
+@@ -11,6 +11,7 @@
+  */
+ 
+ #include <linux/mm.h>
++#include <linux/order0_provenance.h>
+ #include <linux/slab.h>
+ #include <linux/highmem.h>
+ #include <linux/kasan.h>
+@@ -652,7 +653,12 @@ EXPORT_SYMBOL(mempool_kvfree);
+ void *mempool_alloc_pages(gfp_t gfp_mask, void *pool_data)
+ {
+ 	int order = (int)(long)pool_data;
+-	return alloc_pages_noprof(gfp_mask, order);
++	struct page *page = alloc_pages_noprof(gfp_mask, order);
++
++	if (page && !order)
++		order0_provenance_record_root(page_folio(page),
++					      ORDER0_SOURCE_MEMPOOL);
++	return page;
+ }
+ EXPORT_SYMBOL(mempool_alloc_pages);
+ 
+diff --git a/mm/order0_provenance.c b/mm/order0_provenance.c
+index 9b714222d00a..1349292d3d85 100644
+--- a/mm/order0_provenance.c
++++ b/mm/order0_provenance.c
+@@ -93,6 +93,7 @@ static const char * const order0_source_names[ORDER0_SOURCE_NR] = {
+ 	[ORDER0_SOURCE_PAGE_FRAG] = "page_frag",
+ 	[ORDER0_SOURCE_SPLICE] = "splice",
+ 	[ORDER0_SOURCE_KSM] = "ksm",
++	[ORDER0_SOURCE_MEMPOOL] = "mempool",
+ };
+ 
+ static const char * const order0_pcp_flow_names[ORDER0_PCP_FLOW_NR] = {
+-- 
+2.43.0
+
+From 1b4a181af7f60cd361ecedaa540531f132d4a79c Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 01:00:47 +0800
+Subject: [PATCH] mm: attribute balloon order-0 pages
+
+Change-Id: Ie284dfd5178983382681ba745c42927463e77ab3
+---
+ include/linux/order0_provenance.h | 1 +
+ mm/balloon_compaction.c           | 4 ++++
+ mm/order0_provenance.c            | 1 +
+ 3 files changed, 6 insertions(+)
+
+diff --git a/include/linux/order0_provenance.h b/include/linux/order0_provenance.h
+index 453ec167a381..b27492dc0c24 100644
+--- a/include/linux/order0_provenance.h
++++ b/include/linux/order0_provenance.h
+@@ -31,6 +31,7 @@ enum order0_alloc_source {
+ 	ORDER0_SOURCE_SPLICE,
+ 	ORDER0_SOURCE_KSM,
+ 	ORDER0_SOURCE_MEMPOOL,
++	ORDER0_SOURCE_BALLOON,
+ 	ORDER0_SOURCE_NR,
+ };
+ 
+diff --git a/mm/balloon_compaction.c b/mm/balloon_compaction.c
+index 03c5dbabb156..aa0f05a88184 100644
+--- a/mm/balloon_compaction.c
++++ b/mm/balloon_compaction.c
+@@ -7,6 +7,7 @@
+  * Copyright (C) 2012, Red Hat, Inc.  Rafael Aquini <aquini@redhat.com>
+  */
+ #include <linux/mm.h>
++#include <linux/order0_provenance.h>
+ #include <linux/slab.h>
+ #include <linux/export.h>
+ #include <linux/balloon_compaction.h>
+@@ -123,6 +124,9 @@ struct page *balloon_page_alloc(void)
+ 	struct page *page = alloc_page(balloon_mapping_gfp_mask() |
+ 				       __GFP_NOMEMALLOC | __GFP_NORETRY |
+ 				       __GFP_NOWARN);
++	if (page)
++		order0_provenance_record_root(page_folio(page),
++					      ORDER0_SOURCE_BALLOON);
+ 	return page;
+ }
+ EXPORT_SYMBOL_GPL(balloon_page_alloc);
+diff --git a/mm/order0_provenance.c b/mm/order0_provenance.c
+index 1349292d3d85..fc34f28a787c 100644
+--- a/mm/order0_provenance.c
++++ b/mm/order0_provenance.c
+@@ -94,6 +94,7 @@ static const char * const order0_source_names[ORDER0_SOURCE_NR] = {
+ 	[ORDER0_SOURCE_SPLICE] = "splice",
+ 	[ORDER0_SOURCE_KSM] = "ksm",
+ 	[ORDER0_SOURCE_MEMPOOL] = "mempool",
++	[ORDER0_SOURCE_BALLOON] = "balloon",
+ };
+ 
+ static const char * const order0_pcp_flow_names[ORDER0_PCP_FLOW_NR] = {
+-- 
+2.43.0
+
+From c2861688b1b85a69999bd139fa83da43836ff42b Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 01:10:34 +0800
+Subject: [PATCH] mm: preserve order-0 provenance across migration
+
+Change-Id: I99a6632e0fe16d9cccae7c22d0a5f05b9db94ca6
+---
+ include/linux/order0_provenance.h |  9 +++++++++
+ mm/migrate.c                      |  9 ++++++++-
+ mm/order0_provenance.c            | 32 +++++++++++++++++++++++++++++++
+ 3 files changed, 49 insertions(+), 1 deletion(-)
+
+diff --git a/include/linux/order0_provenance.h b/include/linux/order0_provenance.h
+index b27492dc0c24..b08219a57d2c 100644
+--- a/include/linux/order0_provenance.h
++++ b/include/linux/order0_provenance.h
+@@ -27,6 +27,7 @@ enum order0_alloc_source {
+ 	ORDER0_SOURCE_PIPE_BUFFER,
+ 	ORDER0_SOURCE_SLAB,
+ 	ORDER0_SOURCE_ZSMALLOC,
++	ORDER0_SOURCE_MIGRATION,
+ 	ORDER0_SOURCE_PAGE_FRAG,
+ 	ORDER0_SOURCE_SPLICE,
+ 	ORDER0_SOURCE_KSM,
+@@ -41,6 +42,8 @@ extern struct page_ext_operations order0_provenance_ops;
+ void order0_provenance_prepare_alloc(struct page *page, unsigned int order);
+ void order0_provenance_record_root(struct folio *folio,
+ 				    enum order0_alloc_source source);
++void order0_provenance_record_migration(struct folio *new_folio,
++					const struct folio *old_folio);
+ void order0_provenance_record_cow(struct folio *new_folio,
+ 				   const struct folio *old_folio,
+ 				   enum order0_alloc_source fallback_source);
+@@ -71,6 +74,12 @@ static inline void order0_provenance_record_root(struct folio *folio,
+ {
+ }
+ 
++static inline void
++order0_provenance_record_migration(struct folio *new_folio,
++					const struct folio *old_folio)
++{
++}
++
+ static inline void order0_provenance_record_cow(struct folio *new_folio,
+ 					  const struct folio *old_folio,
+ 					  enum order0_alloc_source fallback_source)
+diff --git a/mm/migrate.c b/mm/migrate.c
+index 8bcb9c0903c7..659fc3989385 100644
+--- a/mm/migrate.c
++++ b/mm/migrate.c
+@@ -14,6 +14,7 @@
+  */
+ 
+ #include <linux/migrate.h>
++#include <linux/order0_provenance.h>
+ #include <linux/export.h>
+ #include <linux/swap.h>
+ #include <linux/huge_mm.h>
+@@ -2196,7 +2197,13 @@ struct folio *alloc_migration_target(struct folio *src, unsigned long private)
+ 	if (is_highmem_idx(zidx) || zidx == ZONE_MOVABLE)
+ 		gfp_mask |= __GFP_HIGHMEM;
+ 
+-	return __folio_alloc(gfp_mask, order, nid, mtc->nmask);
++	{
++		struct folio *dst = __folio_alloc(gfp_mask, order, nid, mtc->nmask);
++
++		if (dst)
++			order0_provenance_record_migration(dst, src);
++		return dst;
++	}
+ }
+ 
+ #ifdef CONFIG_NUMA
+diff --git a/mm/order0_provenance.c b/mm/order0_provenance.c
+index fc34f28a787c..e0af451ecabe 100644
+--- a/mm/order0_provenance.c
++++ b/mm/order0_provenance.c
+@@ -90,6 +90,7 @@ static const char * const order0_source_names[ORDER0_SOURCE_NR] = {
+ 	[ORDER0_SOURCE_PIPE_BUFFER] = "pipe_buffer",
+ 	[ORDER0_SOURCE_SLAB] = "slab",
+ 	[ORDER0_SOURCE_ZSMALLOC] = "zsmalloc",
++	[ORDER0_SOURCE_MIGRATION] = "migration",
+ 	[ORDER0_SOURCE_PAGE_FRAG] = "page_frag",
+ 	[ORDER0_SOURCE_SPLICE] = "splice",
+ 	[ORDER0_SOURCE_KSM] = "ksm",
+@@ -287,6 +288,37 @@ void order0_provenance_record_root(struct folio *folio,
+ }
+ EXPORT_SYMBOL_GPL(order0_provenance_record_root);
+ 
++void order0_provenance_record_migration(struct folio *new_folio,
++					const struct folio *old_folio)
++{
++	struct page_ext *old_page_ext = NULL;
++	struct page_ext *new_page_ext = NULL;
++	struct order0_folio_provenance *old_provenance;
++	struct order0_folio_provenance *new_provenance;
++	enum order0_alloc_source root_source = ORDER0_SOURCE_MIGRATION;
++	u8 cow_depth = 0;
++
++	order0_count_source(new_folio, ORDER0_SOURCE_MIGRATION);
++	old_provenance = old_folio ?
++		order0_folio_provenance_get(old_folio, &old_page_ext) : NULL;
++	if (old_provenance &&
++	    old_provenance->root_source > ORDER0_SOURCE_UNKNOWN &&
++	    old_provenance->root_source < ORDER0_SOURCE_NR) {
++		root_source = old_provenance->root_source;
++		cow_depth = old_provenance->cow_depth;
++	}
++	if (old_page_ext)
++		page_ext_put(old_page_ext);
++
++	new_provenance = order0_folio_provenance_get(new_folio, &new_page_ext);
++	if (!new_provenance)
++		return;
++	new_provenance->root_source = root_source;
++	new_provenance->cow_depth = cow_depth;
++	page_ext_put(new_page_ext);
++}
++EXPORT_SYMBOL_GPL(order0_provenance_record_migration);
++
+ void order0_provenance_record_cow(struct folio *new_folio,
+ 				  const struct folio *old_folio,
+ 				  enum order0_alloc_source fallback_source)
+-- 
+2.43.0
+
+From 1aa40b97bf4e8865727199f150d966fcff6a3205 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 01:14:03 +0800
+Subject: [PATCH] mm: preserve order-0 provenance across folio splits
+
+Change-Id: I98166c25ff77f69e0e626a6d7128b9b896ba6ce2
+---
+ include/linux/order0_provenance.h |  8 ++++++++
+ mm/huge_memory.c                  |  1 +
+ mm/order0_provenance.c            | 21 +++++++++++++++++++++
+ 3 files changed, 30 insertions(+)
+
+diff --git a/include/linux/order0_provenance.h b/include/linux/order0_provenance.h
+index b08219a57d2c..ba02a387a79a 100644
+--- a/include/linux/order0_provenance.h
++++ b/include/linux/order0_provenance.h
+@@ -44,6 +44,8 @@ void order0_provenance_record_root(struct folio *folio,
+ 				    enum order0_alloc_source source);
+ void order0_provenance_record_migration(struct folio *new_folio,
+ 					const struct folio *old_folio);
++void order0_provenance_propagate_split(struct folio *new_folio,
++					       const struct folio *old_folio);
+ void order0_provenance_record_cow(struct folio *new_folio,
+ 				   const struct folio *old_folio,
+ 				   enum order0_alloc_source fallback_source);
+@@ -80,6 +82,12 @@ order0_provenance_record_migration(struct folio *new_folio,
+ {
+ }
+ 
++static inline void
++order0_provenance_propagate_split(struct folio *new_folio,
++					       const struct folio *old_folio)
++{
++}
++
+ static inline void order0_provenance_record_cow(struct folio *new_folio,
+ 					  const struct folio *old_folio,
+ 					  enum order0_alloc_source fallback_source)
+diff --git a/mm/huge_memory.c b/mm/huge_memory.c
+index 990674a62cb4..c22586325127 100644
+--- a/mm/huge_memory.c
++++ b/mm/huge_memory.c
+@@ -3375,6 +3375,7 @@ static void __split_folio_to_order(struct folio *folio, int old_order,
+ 		 * which needs correct compound_head().
+ 		 */
+ 		clear_compound_head(new_head);
++		order0_provenance_propagate_split(new_folio, folio);
+ 		if (new_order) {
+ 			prep_compound_page(new_head, new_order);
+ 			folio_set_large_rmappable(new_folio);
+diff --git a/mm/order0_provenance.c b/mm/order0_provenance.c
+index e0af451ecabe..8778f3916f0f 100644
+--- a/mm/order0_provenance.c
++++ b/mm/order0_provenance.c
+@@ -319,6 +319,27 @@ void order0_provenance_record_migration(struct folio *new_folio,
+ }
+ EXPORT_SYMBOL_GPL(order0_provenance_record_migration);
+ 
++void order0_provenance_propagate_split(struct folio *new_folio,
++					       const struct folio *old_folio)
++{
++	struct page_ext *old_page_ext = NULL;
++	struct page_ext *new_page_ext = NULL;
++	struct order0_folio_provenance *old_provenance;
++	struct order0_folio_provenance *new_provenance;
++
++	old_provenance = order0_folio_provenance_get(old_folio, &old_page_ext);
++	new_provenance = order0_folio_provenance_get(new_folio, &new_page_ext);
++	if (old_provenance && new_provenance) {
++		new_provenance->root_source = old_provenance->root_source;
++		new_provenance->cow_depth = old_provenance->cow_depth;
++	}
++	if (old_page_ext)
++		page_ext_put(old_page_ext);
++	if (new_page_ext)
++		page_ext_put(new_page_ext);
++}
++EXPORT_SYMBOL_GPL(order0_provenance_propagate_split);
++
+ void order0_provenance_record_cow(struct folio *new_folio,
+ 				  const struct folio *old_folio,
+ 				  enum order0_alloc_source fallback_source)
+-- 
+2.43.0
+
+From 227373007f2f690f4b7a4a8b9300167b1484c0e9 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 01:15:04 +0800
+Subject: [PATCH] mm: attribute swap metadata order-0 pages
+
+Change-Id: I84138f7e2f60f5ad4379aa43a3316d268eb8f4f9
+---
+ include/linux/order0_provenance.h | 1 +
+ mm/order0_provenance.c            | 1 +
+ mm/swapfile.c                     | 8 +++++++-
+ 3 files changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/include/linux/order0_provenance.h b/include/linux/order0_provenance.h
+index ba02a387a79a..e8b441d8bda6 100644
+--- a/include/linux/order0_provenance.h
++++ b/include/linux/order0_provenance.h
+@@ -17,6 +17,7 @@ enum order0_alloc_source {
+ 	ORDER0_SOURCE_ANON_FIRST_FAULT,
+ 	ORDER0_SOURCE_FILECACHE,
+ 	ORDER0_SOURCE_SWAPIN,
++	ORDER0_SOURCE_SWAP_METADATA,
+ 	ORDER0_SOURCE_UFFD_MFILL,
+ 	ORDER0_SOURCE_SHMEM,
+ 	ORDER0_SOURCE_VIRTIO_DRM_SHMEM,
+diff --git a/mm/order0_provenance.c b/mm/order0_provenance.c
+index 8778f3916f0f..6201678842b6 100644
+--- a/mm/order0_provenance.c
++++ b/mm/order0_provenance.c
+@@ -80,6 +80,7 @@ static const char * const order0_source_names[ORDER0_SOURCE_NR] = {
+ 	[ORDER0_SOURCE_ANON_FIRST_FAULT] = "anon_first_fault",
+ 	[ORDER0_SOURCE_FILECACHE] = "filecache",
+ 	[ORDER0_SOURCE_SWAPIN] = "swapin",
++	[ORDER0_SOURCE_SWAP_METADATA] = "swap_metadata",
+ 	[ORDER0_SOURCE_UFFD_MFILL] = "uffd_mfill",
+ 	[ORDER0_SOURCE_SHMEM] = "shmem",
+ 	[ORDER0_SOURCE_VIRTIO_DRM_SHMEM] = "virtio_drm_shmem",
+diff --git a/mm/swapfile.c b/mm/swapfile.c
+index a17bdc2456e9..a9a49c5a7381 100644
+--- a/mm/swapfile.c
++++ b/mm/swapfile.c
+@@ -42,6 +42,7 @@
+ #include <linux/suspend.h>
+ #include <linux/zswap.h>
+ #include <linux/plist.h>
++#include <linux/order0_provenance.h>
+ 
+ #include <asm/tlbflush.h>
+ #include <linux/swapops.h>
+@@ -442,8 +443,10 @@ static struct swap_table *swap_table_alloc(gfp_t gfp)
+ 		return kmem_cache_zalloc(swap_table_cachep, gfp);
+ 
+ 	folio = folio_alloc(gfp | __GFP_ZERO, 0);
+-	if (folio)
++	if (folio) {
++		order0_provenance_record_root(folio, ORDER0_SOURCE_SWAP_METADATA);
+ 		return folio_address(folio);
++	}
+ 	return NULL;
+ }
+ 
+@@ -3854,6 +3857,9 @@ int add_swap_count_continuation(swp_entry_t entry, gfp_t gfp_mask)
+ 	 * for latency not to zero a page while GFP_ATOMIC and holding locks.
+ 	 */
+ 	page = alloc_page(gfp_mask | __GFP_HIGHMEM);
++	if (page)
++		order0_provenance_record_root(page_folio(page),
++					      ORDER0_SOURCE_SWAP_METADATA);
+ 
+ 	si = get_swap_device(entry);
+ 	if (!si) {
+-- 
+2.43.0
+
+From 7d08d34c9f6341c8043855c82e103ff619d1740c Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 01:15:47 +0800
+Subject: [PATCH] mm: attribute secretmem order-0 pages
+
+Change-Id: I0b771309bd0071ca05bae6cfec6e8bfabb1099ed
+---
+ include/linux/order0_provenance.h | 1 +
+ mm/order0_provenance.c            | 1 +
+ mm/secretmem.c                    | 2 ++
+ 3 files changed, 4 insertions(+)
+
+diff --git a/include/linux/order0_provenance.h b/include/linux/order0_provenance.h
+index e8b441d8bda6..104ee9872821 100644
+--- a/include/linux/order0_provenance.h
++++ b/include/linux/order0_provenance.h
+@@ -18,6 +18,7 @@ enum order0_alloc_source {
+ 	ORDER0_SOURCE_FILECACHE,
+ 	ORDER0_SOURCE_SWAPIN,
+ 	ORDER0_SOURCE_SWAP_METADATA,
++	ORDER0_SOURCE_SECRETMEM,
+ 	ORDER0_SOURCE_UFFD_MFILL,
+ 	ORDER0_SOURCE_SHMEM,
+ 	ORDER0_SOURCE_VIRTIO_DRM_SHMEM,
+diff --git a/mm/order0_provenance.c b/mm/order0_provenance.c
+index 6201678842b6..c436b7b2b0e6 100644
+--- a/mm/order0_provenance.c
++++ b/mm/order0_provenance.c
+@@ -81,6 +81,7 @@ static const char * const order0_source_names[ORDER0_SOURCE_NR] = {
+ 	[ORDER0_SOURCE_FILECACHE] = "filecache",
+ 	[ORDER0_SOURCE_SWAPIN] = "swapin",
+ 	[ORDER0_SOURCE_SWAP_METADATA] = "swap_metadata",
++	[ORDER0_SOURCE_SECRETMEM] = "secretmem",
+ 	[ORDER0_SOURCE_UFFD_MFILL] = "uffd_mfill",
+ 	[ORDER0_SOURCE_SHMEM] = "shmem",
+ 	[ORDER0_SOURCE_VIRTIO_DRM_SHMEM] = "virtio_drm_shmem",
+diff --git a/mm/secretmem.c b/mm/secretmem.c
+index b59350daffe3..090ac9ddcbae 100644
+--- a/mm/secretmem.c
++++ b/mm/secretmem.c
+@@ -17,6 +17,7 @@
+ #include <linux/pseudo_fs.h>
+ #include <linux/secretmem.h>
+ #include <linux/set_memory.h>
++#include <linux/order0_provenance.h>
+ #include <linux/sched/signal.h>
+ 
+ #include <uapi/linux/magic.h>
+@@ -71,6 +72,7 @@ static vm_fault_t secretmem_fault(struct vm_fault *vmf)
+ 			ret = VM_FAULT_OOM;
+ 			goto out;
+ 		}
++		order0_provenance_record_root(folio, ORDER0_SOURCE_SECRETMEM);
+ 
+ 		err = set_direct_map_invalid_noflush(folio_page(folio, 0));
+ 		if (err) {
+-- 
+2.43.0
+
+From 5016d7c18008b64e1188391c87ed5475a7451e1e Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 01:17:03 +0800
+Subject: [PATCH] mm: attribute vmalloc order-0 pages
+
+Change-Id: Id0ce73cf97eeb4e95589fafbd478a75aecf83f24
+---
+ include/linux/order0_provenance.h | 1 +
+ mm/order0_provenance.c            | 1 +
+ mm/vmalloc.c                      | 9 +++++++++
+ 3 files changed, 11 insertions(+)
+
+diff --git a/include/linux/order0_provenance.h b/include/linux/order0_provenance.h
+index 104ee9872821..5316c23c6356 100644
+--- a/include/linux/order0_provenance.h
++++ b/include/linux/order0_provenance.h
+@@ -19,6 +19,7 @@ enum order0_alloc_source {
+ 	ORDER0_SOURCE_SWAPIN,
+ 	ORDER0_SOURCE_SWAP_METADATA,
+ 	ORDER0_SOURCE_SECRETMEM,
++	ORDER0_SOURCE_VMALLOC,
+ 	ORDER0_SOURCE_UFFD_MFILL,
+ 	ORDER0_SOURCE_SHMEM,
+ 	ORDER0_SOURCE_VIRTIO_DRM_SHMEM,
+diff --git a/mm/order0_provenance.c b/mm/order0_provenance.c
+index c436b7b2b0e6..c069ea7aafe8 100644
+--- a/mm/order0_provenance.c
++++ b/mm/order0_provenance.c
+@@ -82,6 +82,7 @@ static const char * const order0_source_names[ORDER0_SOURCE_NR] = {
+ 	[ORDER0_SOURCE_SWAPIN] = "swapin",
+ 	[ORDER0_SOURCE_SWAP_METADATA] = "swap_metadata",
+ 	[ORDER0_SOURCE_SECRETMEM] = "secretmem",
++	[ORDER0_SOURCE_VMALLOC] = "vmalloc",
+ 	[ORDER0_SOURCE_UFFD_MFILL] = "uffd_mfill",
+ 	[ORDER0_SOURCE_SHMEM] = "shmem",
+ 	[ORDER0_SOURCE_VIRTIO_DRM_SHMEM] = "virtio_drm_shmem",
+diff --git a/mm/vmalloc.c b/mm/vmalloc.c
+index d82e89682896..c9a71bf441c9 100644
+--- a/mm/vmalloc.c
++++ b/mm/vmalloc.c
+@@ -43,6 +43,7 @@
+ #include <asm/tlbflush.h>
+ #include <asm/shmparam.h>
+ #include <linux/page_owner.h>
++#include <linux/order0_provenance.h>
+ 
+ #define CREATE_TRACE_POINTS
+ #include <trace/events/vmalloc.h>
+@@ -3637,6 +3638,10 @@ vm_area_alloc_pages(gfp_t gfp, int nid,
+ 			if (nr != nr_pages_request)
+ 				break;
+ 		}
++
++		for (i = 0; i < nr_allocated; i++)
++			order0_provenance_record_root(page_folio(pages[i]),
++						      ORDER0_SOURCE_VMALLOC);
+ 	}
+ 
+ 	/* High-order pages or fallback path if "bulk" fails. */
+@@ -3662,6 +3667,10 @@ vm_area_alloc_pages(gfp_t gfp, int nid,
+ 		if (order)
+ 			split_page(page, order);
+ 
++		if (!order)
++			order0_provenance_record_root(page_folio(page),
++						      ORDER0_SOURCE_VMALLOC);
++
+ 		/*
+ 		 * Careful, we allocate and map page-order pages, but
+ 		 * tracking is done per PAGE_SIZE page so as to keep the
+-- 
+2.43.0
+
+From e7e7be519b5e3b6b0560f41e77f5a438783da1fa Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 01:17:31 +0800
+Subject: [PATCH] dma-buf: attribute system heap order-0 pages
+
+Change-Id: Ifbbef3253c6d9c529677bd242b0edb89e7007827
+---
+ drivers/dma-buf/heaps/system_heap.c | 4 ++++
+ include/linux/order0_provenance.h   | 1 +
+ mm/order0_provenance.c              | 1 +
+ 3 files changed, 6 insertions(+)
+
+diff --git a/drivers/dma-buf/heaps/system_heap.c b/drivers/dma-buf/heaps/system_heap.c
+index 2b3503508c8d..dab642b11f14 100644
+--- a/drivers/dma-buf/heaps/system_heap.c
++++ b/drivers/dma-buf/heaps/system_heap.c
+@@ -11,6 +11,7 @@
+  */
+ 
+ #include <linux/dma-buf.h>
++#include <linux/order0_provenance.h>
+ #include <linux/dma-direct.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/dma-heap.h>
+@@ -369,6 +370,9 @@ static struct page *alloc_largest_available(unsigned long size,
+ 		page = alloc_pages(order_flags[i], orders[i]);
+ 		if (!page)
+ 			continue;
++		if (!orders[i])
++			order0_provenance_record_root(page_folio(page),
++						      ORDER0_SOURCE_DMABUF_HEAP);
+ 		return page;
+ 	}
+ 	return NULL;
+diff --git a/include/linux/order0_provenance.h b/include/linux/order0_provenance.h
+index 5316c23c6356..c27c58063d64 100644
+--- a/include/linux/order0_provenance.h
++++ b/include/linux/order0_provenance.h
+@@ -20,6 +20,7 @@ enum order0_alloc_source {
+ 	ORDER0_SOURCE_SWAP_METADATA,
+ 	ORDER0_SOURCE_SECRETMEM,
+ 	ORDER0_SOURCE_VMALLOC,
++	ORDER0_SOURCE_DMABUF_HEAP,
+ 	ORDER0_SOURCE_UFFD_MFILL,
+ 	ORDER0_SOURCE_SHMEM,
+ 	ORDER0_SOURCE_VIRTIO_DRM_SHMEM,
+diff --git a/mm/order0_provenance.c b/mm/order0_provenance.c
+index c069ea7aafe8..51a19250bd6a 100644
+--- a/mm/order0_provenance.c
++++ b/mm/order0_provenance.c
+@@ -83,6 +83,7 @@ static const char * const order0_source_names[ORDER0_SOURCE_NR] = {
+ 	[ORDER0_SOURCE_SWAP_METADATA] = "swap_metadata",
+ 	[ORDER0_SOURCE_SECRETMEM] = "secretmem",
+ 	[ORDER0_SOURCE_VMALLOC] = "vmalloc",
++	[ORDER0_SOURCE_DMABUF_HEAP] = "dmabuf_heap",
+ 	[ORDER0_SOURCE_UFFD_MFILL] = "uffd_mfill",
+ 	[ORDER0_SOURCE_SHMEM] = "shmem",
+ 	[ORDER0_SOURCE_VIRTIO_DRM_SHMEM] = "virtio_drm_shmem",
+-- 
+2.43.0
+
+From 41754eb644d0dec4486dfa549c3908b7e4ed5c8f Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 01:23:12 +0800
+Subject: [PATCH] mm: count order-0 pages in PCP lists
+
+Change-Id: Ibb4fb7cab30bd19defb1a9cfca48d6f752d06f0c
+---
+ include/linux/mmzone.h            |  1 +
+ include/linux/order0_provenance.h | 14 +++++++++++++
+ mm/order0_provenance.c            | 33 +++++++++++++++++++++++++++++++
+ mm/page_alloc.c                   | 14 ++++++++++---
+ mm/vmstat.c                       |  4 ++++
+ 5 files changed, 63 insertions(+), 3 deletions(-)
+
+diff --git a/include/linux/mmzone.h b/include/linux/mmzone.h
+index 35920b7ba9c5..b84db4f188d6 100644
+--- a/include/linux/mmzone.h
++++ b/include/linux/mmzone.h
+@@ -747,6 +747,7 @@ enum zone_watermarks {
+ struct per_cpu_pages {
+ 	spinlock_t lock;	/* Protects lists field */
+ 	int count;		/* number of pages in the list */
++	int order0_count;	/* number of order-0 pages in the lists */
+ 	int high;		/* high watermark, emptying needed */
+ 	int high_min;		/* min high watermark */
+ 	int high_max;		/* max high watermark */
+diff --git a/include/linux/order0_provenance.h b/include/linux/order0_provenance.h
+index c27c58063d64..300f312626d3 100644
+--- a/include/linux/order0_provenance.h
++++ b/include/linux/order0_provenance.h
+@@ -7,6 +7,7 @@
+ struct folio;
+ struct page;
+ struct page_ext_operations;
++struct pglist_data;
+ struct seq_file;
+ struct zone;
+ 
+@@ -68,6 +69,8 @@ void order0_provenance_pcp_alloc(struct zone *zone, int migratetype,
+ 				 unsigned long nr_pages);
+ void order0_provenance_pcp_drain(struct zone *zone, int migratetype,
+ 				 unsigned long nr_pages);
++unsigned long order0_provenance_pcp_order0_node(struct pglist_data *pgdat);
++unsigned long order0_provenance_pcp_order0_total(void);
+ void order0_provenance_vmstat_show(struct seq_file *m);
+ #else
+ static inline void order0_provenance_prepare_alloc(struct page *page,
+@@ -140,6 +143,17 @@ static inline void order0_provenance_pcp_drain(struct zone *zone,
+ {
+ }
+ 
++static inline unsigned long
++order0_provenance_pcp_order0_node(struct pglist_data *pgdat)
++{
++	return 0;
++}
++
++static inline unsigned long order0_provenance_pcp_order0_total(void)
++{
++	return 0;
++}
++
+ static inline void order0_provenance_vmstat_show(struct seq_file *m)
+ {
+ }
+diff --git a/mm/order0_provenance.c b/mm/order0_provenance.c
+index 51a19250bd6a..210fbb644041 100644
+--- a/mm/order0_provenance.c
++++ b/mm/order0_provenance.c
+@@ -529,6 +529,39 @@ void order0_provenance_pcp_drain(struct zone *zone, int migratetype,
+ 	order0_pcp_account(zone, migratetype, nr_pages, -nr_pages, ORDER0_PCP_DRAIN);
+ }
+ 
++unsigned long order0_provenance_pcp_order0_node(struct pglist_data *pgdat)
++{
++	unsigned long total = 0;
++	int zoneid, cpu;
++
++	for (zoneid = 0; zoneid < MAX_NR_ZONES; zoneid++) {
++		struct zone *zone = &pgdat->node_zones[zoneid];
++
++		if (!populated_zone(zone))
++			continue;
++
++		for_each_possible_cpu(cpu) {
++			struct per_cpu_pages *pcp;
++
++			pcp = per_cpu_ptr(zone->per_cpu_pageset, cpu);
++			total += data_race(READ_ONCE(pcp->order0_count));
++		}
++	}
++
++	return total;
++}
++
++unsigned long order0_provenance_pcp_order0_total(void)
++{
++	unsigned long total = 0;
++	pg_data_t *pgdat;
++
++	for_each_online_pgdat(pgdat)
++		total += order0_provenance_pcp_order0_node(pgdat);
++
++	return total;
++}
++
+ static unsigned long order0_counter_sum(enum order0_counter counter)
+ {
+ 	unsigned long total = 0;
+diff --git a/mm/page_alloc.c b/mm/page_alloc.c
+index 165ee745d5ee..733569503083 100644
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -1524,8 +1524,10 @@ static void free_pcppages_bulk(struct zone *zone, int count,
+ 			list_del(&page->pcp_list);
+ 			count -= nr_pages;
+ 			pcp->count -= nr_pages;
+-			if (!order)
++			if (!order) {
++				pcp->order0_count--;
+ 				order0_provenance_pcp_drain(zone, mt, nr_pages);
++			}
+ 
+ 			__free_one_page(page, pfn, zone, order, mt, FPI_NONE);
+ 			trace_mm_page_pcpu_drain(page, order, mt);
+@@ -2893,9 +2895,11 @@ static void free_frozen_page_commit(struct zone *zone,
+ 	pindex = order_to_pindex(migratetype, order);
+ 	list_add(&page->pcp_list, &pcp->lists[pindex]);
+ 	pcp->count += 1 << order;
+-	if (!order)
++	if (!order) {
++		pcp->order0_count++;
+ 		order0_provenance_pcp_free(zone,
+ 			get_pfnblock_migratetype(page, page_to_pfn(page)), 1);
++	}
+ 
+ 	batch = READ_ONCE(pcp->batch);
+ 	/*
+@@ -3338,6 +3342,8 @@ struct page *__rmqueue_pcplist(struct zone *zone, unsigned int order,
+ 			if (!order) {
+ 				struct page *pcp_page;
+ 
++				pcp->order0_count += alloced;
++
+ 				list_for_each_entry(pcp_page, list, pcp_list)
+ 					order0_provenance_pcp_refill(zone,
+ 						get_pfnblock_migratetype(pcp_page,
+@@ -3350,9 +3356,11 @@ struct page *__rmqueue_pcplist(struct zone *zone, unsigned int order,
+ 		page = list_first_entry(list, struct page, pcp_list);
+ 		list_del(&page->pcp_list);
+ 		pcp->count -= 1 << order;
+-		if (!order)
++		if (!order) {
++			pcp->order0_count--;
+ 			order0_provenance_pcp_alloc(zone,
+ 				get_pfnblock_migratetype(page, page_to_pfn(page)), 1);
++		}
+ 	} while (check_new_pages(page, order));
+ 
+ 	return page;
+diff --git a/mm/vmstat.c b/mm/vmstat.c
+index 2cdb82fbada1..74bd75ac8cb8 100644
+--- a/mm/vmstat.c
++++ b/mm/vmstat.c
+@@ -1942,12 +1942,14 @@ static void zoneinfo_show_print(struct seq_file *m, pg_data_t *pgdat,
+ 		seq_printf(m,
+ 			   "\n    cpu: %i"
+ 			   "\n              count:    %i"
++			   "\n              order0:   %i"
+ 			   "\n              high:     %i"
+ 			   "\n              batch:    %i"
+ 			   "\n              high_min: %i"
+ 			   "\n              high_max: %i",
+ 			   i,
+ 			   pcp->count,
++			   pcp->order0_count,
+ 			   pcp->high,
+ 			   pcp->batch,
+ 			   pcp->high_min,
+@@ -2062,6 +2064,8 @@ static int vmstat_show(struct seq_file *m, void *arg)
+ 		 * breaking userspace which might depend on them being present.
+ 		 */
+ 		seq_puts(m, "nr_unstable 0\n");
++		seq_printf(m, "nr_pcp_order0_total %lu\n",
++			   order0_provenance_pcp_order0_total());
+ 		order0_provenance_vmstat_show(m);
+ 	}
+ 	return 0;
+-- 
+2.43.0
+
+From cdf41c1cee2d800f44bac2bfb5740233fa960718 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 03:44:31 +0800
+Subject: [PATCH] mm: classify zero-page COW parents
+
+Change-Id: Ibf369d2a15c9de2b541ec17876dd431e68ad97ba
+---
+ include/linux/order0_provenance.h | 15 ++++++++++++---
+ mm/memory.c                       | 10 ++++++++--
+ mm/order0_provenance.c            | 19 ++++++++++++++++---
+ 3 files changed, 36 insertions(+), 8 deletions(-)
+
+diff --git a/include/linux/order0_provenance.h b/include/linux/order0_provenance.h
+index 300f312626d3..85604a507f31 100644
+--- a/include/linux/order0_provenance.h
++++ b/include/linux/order0_provenance.h
+@@ -38,9 +38,16 @@ enum order0_alloc_source {
+ 	ORDER0_SOURCE_KSM,
+ 	ORDER0_SOURCE_MEMPOOL,
+ 	ORDER0_SOURCE_BALLOON,
++	ORDER0_SOURCE_ZERO_PAGE,
+ 	ORDER0_SOURCE_NR,
+ };
+ 
++enum order0_cow_parent_hint {
++	ORDER0_COW_PARENT_HINT_NONE,
++	ORDER0_COW_PARENT_HINT_ZERO_PAGE,
++	ORDER0_COW_PARENT_HINT_SPECIAL_PTE,
++};
++
+ #ifdef CONFIG_MTHP_ORDER0_PROVENANCE
+ extern struct page_ext_operations order0_provenance_ops;
+ 
+@@ -53,7 +60,8 @@ void order0_provenance_propagate_split(struct folio *new_folio,
+ 					       const struct folio *old_folio);
+ void order0_provenance_record_cow(struct folio *new_folio,
+ 				   const struct folio *old_folio,
+-				   enum order0_alloc_source fallback_source);
++				   enum order0_alloc_source fallback_source,
++				   enum order0_cow_parent_hint parent_hint);
+ void order0_provenance_inherit_root(struct folio *new_folio,
+ 				    const struct folio *old_folio,
+ 				    enum order0_alloc_source fallback_source);
+@@ -96,8 +104,9 @@ order0_provenance_propagate_split(struct folio *new_folio,
+ }
+ 
+ static inline void order0_provenance_record_cow(struct folio *new_folio,
+-					  const struct folio *old_folio,
+-					  enum order0_alloc_source fallback_source)
++						const struct folio *old_folio,
++						enum order0_alloc_source fallback_source,
++						enum order0_cow_parent_hint parent_hint)
+ {
+ }
+ 
+diff --git a/mm/memory.c b/mm/memory.c
+index b02e345c4de3..bb5bfd923c39 100644
+--- a/mm/memory.c
++++ b/mm/memory.c
+@@ -3670,6 +3670,8 @@ static vm_fault_t wp_page_copy(struct vm_fault *vmf)
+ 	struct mmu_notifier_range range;
+ 	vm_fault_t ret;
+ 	bool pfn_is_zero;
++	enum order0_cow_parent_hint parent_hint =
++		ORDER0_COW_PARENT_HINT_NONE;
+ 
+ 	delayacct_wpcopy_start();
+ 
+@@ -3680,11 +3682,14 @@ static vm_fault_t wp_page_copy(struct vm_fault *vmf)
+ 		goto out;
+ 
+ 	pfn_is_zero = is_zero_pfn(pte_pfn(vmf->orig_pte));
++	if (!vmf->page)
++		parent_hint = pfn_is_zero ? ORDER0_COW_PARENT_HINT_ZERO_PAGE :
++			ORDER0_COW_PARENT_HINT_SPECIAL_PTE;
+ 	new_folio = folio_prealloc(mm, vma, vmf->address, pfn_is_zero);
+ 	if (!new_folio)
+ 		goto oom;
+ 	order0_provenance_record_cow(new_folio, old_folio,
+-				     ORDER0_SOURCE_WP_COW);
++					     ORDER0_SOURCE_WP_COW, parent_hint);
+ 
+ 	if (!pfn_is_zero) {
+ 		int err;
+@@ -4010,7 +4015,8 @@ static vm_fault_t wp_page_copy_mthp(struct vm_fault *vmf,
+ 			folio_remove_rmap_ptes(old_folio, folio_page(old_folio, 0),
+ 					       nr_pages, vma);
+ 			order0_provenance_record_cow(new_folio, old_folio,
+-						     ORDER0_SOURCE_WP_COW);
++					     ORDER0_SOURCE_WP_COW,
++					     ORDER0_COW_PARENT_HINT_NONE);
+ 			order0_provenance_note_cow_mthp_success();
+ 			new_folio = NULL;
+ 			page_copied = true;
+diff --git a/mm/order0_provenance.c b/mm/order0_provenance.c
+index 210fbb644041..90d11ef9dd83 100644
+--- a/mm/order0_provenance.c
++++ b/mm/order0_provenance.c
+@@ -34,6 +34,8 @@ enum order0_cow_path {
+ 
+ enum order0_cow_parent_reason {
+ 	ORDER0_COW_PARENT_NO_FOLIO,
++	ORDER0_COW_PARENT_ZERO_PAGE,
++	ORDER0_COW_PARENT_SPECIAL_PTE,
+ 	ORDER0_COW_PARENT_NO_PAGE_EXT,
+ 	ORDER0_COW_PARENT_ROOT_UNKNOWN,
+ 	ORDER0_COW_PARENT_ROOT_INVALID,
+@@ -100,6 +102,7 @@ static const char * const order0_source_names[ORDER0_SOURCE_NR] = {
+ 	[ORDER0_SOURCE_KSM] = "ksm",
+ 	[ORDER0_SOURCE_MEMPOOL] = "mempool",
+ 	[ORDER0_SOURCE_BALLOON] = "balloon",
++	[ORDER0_SOURCE_ZERO_PAGE] = "zero_page",
+ };
+ 
+ static const char * const order0_pcp_flow_names[ORDER0_PCP_FLOW_NR] = {
+@@ -117,6 +120,8 @@ static const char * const order0_cow_path_names[ORDER0_COW_PATH_NR] = {
+ static const char * const order0_cow_parent_reason_names[
+ 		ORDER0_COW_PARENT_REASON_NR] = {
+ 	[ORDER0_COW_PARENT_NO_FOLIO] = "no_folio",
++	[ORDER0_COW_PARENT_ZERO_PAGE] = "zero_page",
++	[ORDER0_COW_PARENT_SPECIAL_PTE] = "special_pte",
+ 	[ORDER0_COW_PARENT_NO_PAGE_EXT] = "no_page_ext",
+ 	[ORDER0_COW_PARENT_ROOT_UNKNOWN] = "root_unknown",
+ 	[ORDER0_COW_PARENT_ROOT_INVALID] = "root_invalid",
+@@ -345,8 +350,9 @@ void order0_provenance_propagate_split(struct folio *new_folio,
+ EXPORT_SYMBOL_GPL(order0_provenance_propagate_split);
+ 
+ void order0_provenance_record_cow(struct folio *new_folio,
+-				  const struct folio *old_folio,
+-				  enum order0_alloc_source fallback_source)
++					const struct folio *old_folio,
++					enum order0_alloc_source fallback_source,
++					enum order0_cow_parent_hint parent_hint)
+ {
+ 	struct page_ext *old_page_ext = NULL;
+ 	struct page_ext *new_page_ext = NULL;
+@@ -371,7 +377,14 @@ void order0_provenance_record_cow(struct folio *new_folio,
+ 		parent_cow_depth = old_provenance->cow_depth;
+ 		cow_depth = min_t(u8, parent_cow_depth + 1, 3);
+ 	}
+-	if (!old_folio)
++	if (!old_folio && parent_hint == ORDER0_COW_PARENT_HINT_ZERO_PAGE) {
++		parent_reason = ORDER0_COW_PARENT_ZERO_PAGE;
++		parent_root_source = ORDER0_SOURCE_ZERO_PAGE;
++		root_source = ORDER0_SOURCE_ZERO_PAGE;
++	} else if (!old_folio &&
++		   parent_hint == ORDER0_COW_PARENT_HINT_SPECIAL_PTE) {
++		parent_reason = ORDER0_COW_PARENT_SPECIAL_PTE;
++	} else if (!old_folio)
+ 		parent_reason = ORDER0_COW_PARENT_NO_FOLIO;
+ 	else if (!old_provenance)
+ 		parent_reason = ORDER0_COW_PARENT_NO_PAGE_EXT;
+-- 
+2.43.0
+
+From 0d1c567041d33790f8b6644d64a02f4684a7a476 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 03:49:23 +0800
+Subject: [PATCH] mm: attribute compaction migration pages
+
+Change-Id: Id191d5f85386c6be56b215e08093b267d95cd6af
+---
+ mm/compaction.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/mm/compaction.c b/mm/compaction.c
+index 54c51b1b286b..b0d1b98a60bd 100644
+--- a/mm/compaction.c
++++ b/mm/compaction.c
+@@ -1839,7 +1839,9 @@ static struct folio *compaction_alloc_noprof(struct folio *src, unsigned long da
+ 		prep_compound_page(&dst->page, order);
+ 	cc->nr_freepages -= 1 << order;
+ 	cc->nr_migratepages -= 1 << order;
+-	return page_rmappable_folio(&dst->page);
++	dst = page_rmappable_folio(&dst->page);
++	order0_provenance_record_migration(dst, src);
++	return dst;
+ }
+ 
+ static struct folio *compaction_alloc(struct folio *src, unsigned long data)
+-- 
+2.43.0
+
+From 7dde676d4e4e16927b29b724d36b1426210b9090 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 04:44:50 +0800
+Subject: [PATCH] mm: add residual order-0 provenance buckets
+
+Change-Id: I31cd96261b1913e644cc293021018e0ebdb3b9e7
+---
+ include/linux/order0_provenance.h | 4 ++++
+ mm/order0_provenance.c            | 4 ++++
+ 2 files changed, 8 insertions(+)
+
+diff --git a/include/linux/order0_provenance.h b/include/linux/order0_provenance.h
+index 85604a507f31..435b310253ac 100644
+--- a/include/linux/order0_provenance.h
++++ b/include/linux/order0_provenance.h
+@@ -39,6 +39,10 @@ enum order0_alloc_source {
+ 	ORDER0_SOURCE_MEMPOOL,
+ 	ORDER0_SOURCE_BALLOON,
+ 	ORDER0_SOURCE_ZERO_PAGE,
++	ORDER0_SOURCE_COMPACTION_CLEANUP,
++	ORDER0_SOURCE_EROFS_DECOMPRESS,
++	ORDER0_SOURCE_ZRAM_TEMP,
++	ORDER0_SOURCE_CMA_CONTIG,
+ 	ORDER0_SOURCE_NR,
+ };
+ 
+diff --git a/mm/order0_provenance.c b/mm/order0_provenance.c
+index 90d11ef9dd83..6beb44feab3b 100644
+--- a/mm/order0_provenance.c
++++ b/mm/order0_provenance.c
+@@ -103,6 +103,10 @@ static const char * const order0_source_names[ORDER0_SOURCE_NR] = {
+ 	[ORDER0_SOURCE_MEMPOOL] = "mempool",
+ 	[ORDER0_SOURCE_BALLOON] = "balloon",
+ 	[ORDER0_SOURCE_ZERO_PAGE] = "zero_page",
++	[ORDER0_SOURCE_COMPACTION_CLEANUP] = "compaction_cleanup",
++	[ORDER0_SOURCE_EROFS_DECOMPRESS] = "erofs_decompress",
++	[ORDER0_SOURCE_ZRAM_TEMP] = "zram_temp",
++	[ORDER0_SOURCE_CMA_CONTIG] = "cma_contig",
+ };
+ 
+ static const char * const order0_pcp_flow_names[ORDER0_PCP_FLOW_NR] = {
+-- 
+2.43.0
+
+From ed1719465afb0b0ebe82a204f24a001bf2d2520f Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 04:45:12 +0800
+Subject: [PATCH] mm: attribute compaction cleanup order-0 pages
+
+Change-Id: I43c3a9c8cfca394ea6b154177f4c18a54aca243a
+---
+ mm/compaction.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/mm/compaction.c b/mm/compaction.c
+index b0d1b98a60bd..ab17632051d8 100644
+--- a/mm/compaction.c
++++ b/mm/compaction.c
+@@ -105,6 +105,9 @@ static unsigned long release_free_list(struct list_head *freepages)
+ 			 * that we can free them via __free_page.
+ 			 */
+ 			mark_allocated(page, order, __GFP_MOVABLE);
++			if (!order)
++				order0_provenance_record_root(page_folio(page),
++						ORDER0_SOURCE_COMPACTION_CLEANUP);
+ 			__free_pages(page, order);
+ 			if (pfn > high_pfn)
+ 				high_pfn = pfn;
+-- 
+2.43.0
+
+From f07febba44cc314e9806e75e3cfba719aa472550 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 04:45:35 +0800
+Subject: [PATCH] erofs: attribute order-0 decompression pages
+
+Change-Id: I7bf227e3dc9e1ab6f3ae5db2157d118e1552fb50
+---
+ fs/erofs/zutil.c | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/fs/erofs/zutil.c b/fs/erofs/zutil.c
+index 55ff2ab5128e..eb0fad9ed5b2 100644
+--- a/fs/erofs/zutil.c
++++ b/fs/erofs/zutil.c
+@@ -68,7 +68,7 @@ int z_erofs_gbuf_growsize(unsigned int nrpages)
+ 	struct page **tmp_pages = NULL;
+ 	struct z_erofs_gbuf *gbuf;
+ 	void *ptr, *old_ptr;
+-	int last, i, j;
++	int last, i, j, k;
+ 
+ 	mutex_lock(&gbuf_resize_mutex);
+ 	/* avoid shrinking gbufs, since no idea how many fses rely on */
+@@ -89,6 +89,9 @@ int z_erofs_gbuf_growsize(unsigned int nrpages)
+ 			last = j;
+ 			j = alloc_pages_bulk(GFP_KERNEL, nrpages,
+ 					     tmp_pages);
++			for (k = last; k < j; k++)
++				order0_provenance_record_root(page_folio(tmp_pages[k]),
++						ORDER0_SOURCE_EROFS_DECOMPRESS);
+ 			if (last == j)
+ 				goto out;
+ 		} while (j != nrpages);
+@@ -186,8 +189,12 @@ struct page *__erofs_allocpage(struct page **pagepool, gfp_t gfp, bool tryrsv)
+ 			page = z_erofs_rsvbuf->pages[--z_erofs_rsvbuf->nrpages];
+ 		spin_unlock(&z_erofs_rsvbuf->lock);
+ 	}
+-	if (!page)
++	if (!page) {
+ 		page = alloc_page(gfp);
++		if (page)
++			order0_provenance_record_root(page_folio(page),
++					ORDER0_SOURCE_EROFS_DECOMPRESS);
++	}
+ 	DBG_BUGON(page && page_ref_count(page) != 1);
+ 	return page;
+ }
+-- 
+2.43.0
+
+From bab87b73c09fb0e6b5241aa5c22d38a56557c1a1 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 04:46:28 +0800
+Subject: [PATCH] zram: attribute temporary order-0 pages
+
+Change-Id: I4957f51b394f32fd15106606ede508b3ac9099ab
+---
+ drivers/block/zram/zram_drv.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/drivers/block/zram/zram_drv.c b/drivers/block/zram/zram_drv.c
+index b71954eb30ab..5791db67ae14 100644
+--- a/drivers/block/zram/zram_drv.c
++++ b/drivers/block/zram/zram_drv.c
+@@ -34,6 +34,7 @@
+ #include <linux/cpuhotplug.h>
+ #include <linux/part_stat.h>
+ #include <linux/kernel_read_file.h>
++#include <linux/order0_provenance.h>
+ 
+ #include "zram_drv.h"
+ #include "zram_ioctl.h"
+@@ -740,6 +741,8 @@ int zram_writeback_slots(struct zram *zram, struct zram_pp_ctl *ctl)
+ 	page = alloc_page(GFP_KERNEL);
+ 	if (!page)
+ 		return -ENOMEM;
++	order0_provenance_record_root(page_folio(page),
++			ORDER0_SOURCE_ZRAM_TEMP);
+ 
+ 	while ((pps = select_pp_slot(ctl))) {
+ 		spin_lock(&zram->wb_limit_lock);
+@@ -1808,6 +1811,8 @@ static int zram_bvec_read_partial(struct zram *zram, struct bio_vec *bvec,
+ 
+ 	if (!page)
+ 		return -ENOMEM;
++	order0_provenance_record_root(page_folio(page),
++			ORDER0_SOURCE_ZRAM_TEMP);
+ 	ret = zram_read_page(zram, page, index, NULL);
+ 	if (likely(!ret))
+ 		memcpy_to_bvec(bvec, page_address(page) + offset);
+@@ -1990,6 +1995,8 @@ static int zram_bvec_write_partial(struct zram *zram, struct bio_vec *bvec,
+ 
+ 	if (!page)
+ 		return -ENOMEM;
++	order0_provenance_record_root(page_folio(page),
++			ORDER0_SOURCE_ZRAM_TEMP);
+ 
+ 	ret = zram_read_page(zram, page, index, bio);
+ 	if (!ret) {
+@@ -2320,6 +2327,8 @@ static ssize_t recompress_store(struct device *dev,
+ 		ret = -ENOMEM;
+ 		goto release_init_lock;
+ 	}
++	order0_provenance_record_root(page_folio(page),
++			ORDER0_SOURCE_ZRAM_TEMP);
+ 
+ 	ctl = init_pp_ctl();
+ 	if (!ctl) {
+-- 
+2.43.0
+
+From ed05c01e9f31f589f0edd88bb1f39b7b3c624adb Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 04:46:38 +0800
+Subject: [PATCH] mm: attribute CMA order-0 pages
+
+Change-Id: If55dc311a912f29126501cb29eb52fa3c2e3e947
+---
+ mm/page_alloc.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/mm/page_alloc.c b/mm/page_alloc.c
+index 733569503083..b19de52ee8ae 100644
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -7067,6 +7067,9 @@ static void split_free_pages(struct list_head *list, gfp_t gfp_mask)
+ 			int i;
+ 
+ 			post_alloc_hook(page, order, gfp_mask);
++			if (!order)
++				order0_provenance_record_root(page_folio(page),
++						ORDER0_SOURCE_CMA_CONTIG);
+ 			set_page_refcounted(page);
+ 			if (!order)
+ 				continue;
+-- 
+2.43.0
+
+From 186b00d7cc31a727d224c61b550af9253f6f55b6 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 23:11:59 +0800
+Subject: [PATCH] mm: make COW parent root tracing configurable
+
+Change-Id: I4001708f9ba7fb3e1cc958e478d84bc6558c0acd
+---
+ mm/order0_provenance.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/mm/order0_provenance.c b/mm/order0_provenance.c
+index 6beb44feab3b..7ad73b942f86 100644
+--- a/mm/order0_provenance.c
++++ b/mm/order0_provenance.c
+@@ -69,6 +69,9 @@ enum order0_counter {
+ 
+ static DEFINE_PER_CPU(unsigned long, order0_vmstat[ORDER0_COUNTER_NR]);
+ 
++static bool order0_cow_parent_root_enabled = true;
++core_param(order0_cow_parent_root, order0_cow_parent_root_enabled, bool, 0644);
++
+ static const char * const order0_migratetype_names[ORDER0_MT_NR] = {
+ 	[ORDER0_MT_MOVABLE] = "movable",
+ 	[ORDER0_MT_UNMOVABLE] = "unmovable",
+@@ -371,6 +374,8 @@ void order0_provenance_record_cow(struct folio *new_folio,
+ 	if (root_source >= ORDER0_SOURCE_NR)
+ 		root_source = ORDER0_SOURCE_UNKNOWN;
+ 	order0_count_source(new_folio, ORDER0_SOURCE_WP_COW);
++	if (!order0_cow_parent_root_enabled)
++		return;
+ 	old_provenance = old_folio ?
+ 		order0_folio_provenance_get(old_folio, &old_page_ext) : NULL;
+ 	if (old_provenance &&
+@@ -445,6 +450,8 @@ void order0_provenance_inherit_root(struct folio *new_folio,
+ 	enum order0_cow_parent_reason parent_reason;
+ 	u8 cow_depth = 0;
+ 
++	if (!order0_cow_parent_root_enabled)
++		return;
+ 	if (root_source >= ORDER0_SOURCE_NR)
+ 		root_source = ORDER0_SOURCE_UNKNOWN;
+ 	old_provenance = old_folio ?
+-- 
+2.43.0
+

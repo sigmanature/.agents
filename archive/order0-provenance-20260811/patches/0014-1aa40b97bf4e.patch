@@ -1,0 +1,85 @@
+From 1aa40b97bf4e8865727199f150d966fcff6a3205 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 01:14:03 +0800
+Subject: [PATCH] mm: preserve order-0 provenance across folio splits
+
+Change-Id: I98166c25ff77f69e0e626a6d7128b9b896ba6ce2
+---
+ include/linux/order0_provenance.h |  8 ++++++++
+ mm/huge_memory.c                  |  1 +
+ mm/order0_provenance.c            | 21 +++++++++++++++++++++
+ 3 files changed, 30 insertions(+)
+
+diff --git a/include/linux/order0_provenance.h b/include/linux/order0_provenance.h
+index b08219a57d2c..ba02a387a79a 100644
+--- a/include/linux/order0_provenance.h
++++ b/include/linux/order0_provenance.h
+@@ -44,6 +44,8 @@ void order0_provenance_record_root(struct folio *folio,
+ 				    enum order0_alloc_source source);
+ void order0_provenance_record_migration(struct folio *new_folio,
+ 					const struct folio *old_folio);
++void order0_provenance_propagate_split(struct folio *new_folio,
++					       const struct folio *old_folio);
+ void order0_provenance_record_cow(struct folio *new_folio,
+ 				   const struct folio *old_folio,
+ 				   enum order0_alloc_source fallback_source);
+@@ -80,6 +82,12 @@ order0_provenance_record_migration(struct folio *new_folio,
+ {
+ }
+ 
++static inline void
++order0_provenance_propagate_split(struct folio *new_folio,
++					       const struct folio *old_folio)
++{
++}
++
+ static inline void order0_provenance_record_cow(struct folio *new_folio,
+ 					  const struct folio *old_folio,
+ 					  enum order0_alloc_source fallback_source)
+diff --git a/mm/huge_memory.c b/mm/huge_memory.c
+index 990674a62cb4..c22586325127 100644
+--- a/mm/huge_memory.c
++++ b/mm/huge_memory.c
+@@ -3375,6 +3375,7 @@ static void __split_folio_to_order(struct folio *folio, int old_order,
+ 		 * which needs correct compound_head().
+ 		 */
+ 		clear_compound_head(new_head);
++		order0_provenance_propagate_split(new_folio, folio);
+ 		if (new_order) {
+ 			prep_compound_page(new_head, new_order);
+ 			folio_set_large_rmappable(new_folio);
+diff --git a/mm/order0_provenance.c b/mm/order0_provenance.c
+index e0af451ecabe..8778f3916f0f 100644
+--- a/mm/order0_provenance.c
++++ b/mm/order0_provenance.c
+@@ -319,6 +319,27 @@ void order0_provenance_record_migration(struct folio *new_folio,
+ }
+ EXPORT_SYMBOL_GPL(order0_provenance_record_migration);
+ 
++void order0_provenance_propagate_split(struct folio *new_folio,
++					       const struct folio *old_folio)
++{
++	struct page_ext *old_page_ext = NULL;
++	struct page_ext *new_page_ext = NULL;
++	struct order0_folio_provenance *old_provenance;
++	struct order0_folio_provenance *new_provenance;
++
++	old_provenance = order0_folio_provenance_get(old_folio, &old_page_ext);
++	new_provenance = order0_folio_provenance_get(new_folio, &new_page_ext);
++	if (old_provenance && new_provenance) {
++		new_provenance->root_source = old_provenance->root_source;
++		new_provenance->cow_depth = old_provenance->cow_depth;
++	}
++	if (old_page_ext)
++		page_ext_put(old_page_ext);
++	if (new_page_ext)
++		page_ext_put(new_page_ext);
++}
++EXPORT_SYMBOL_GPL(order0_provenance_propagate_split);
++
+ void order0_provenance_record_cow(struct folio *new_folio,
+ 				  const struct folio *old_folio,
+ 				  enum order0_alloc_source fallback_source)
+-- 
+2.43.0
+

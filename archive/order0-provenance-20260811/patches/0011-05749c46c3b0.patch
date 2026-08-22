@@ -1,0 +1,65 @@
+From 05749c46c3b093e2dce90a73215194834da7717c Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 00:56:55 +0800
+Subject: [PATCH] mm: attribute mempool order-0 pages
+
+Change-Id: I7475e130e7ace0665c5514632e40dc7155b25ee8
+---
+ include/linux/order0_provenance.h | 1 +
+ mm/mempool.c                      | 8 +++++++-
+ mm/order0_provenance.c            | 1 +
+ 3 files changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/include/linux/order0_provenance.h b/include/linux/order0_provenance.h
+index 70151c4c745a..453ec167a381 100644
+--- a/include/linux/order0_provenance.h
++++ b/include/linux/order0_provenance.h
+@@ -30,6 +30,7 @@ enum order0_alloc_source {
+ 	ORDER0_SOURCE_PAGE_FRAG,
+ 	ORDER0_SOURCE_SPLICE,
+ 	ORDER0_SOURCE_KSM,
++	ORDER0_SOURCE_MEMPOOL,
+ 	ORDER0_SOURCE_NR,
+ };
+ 
+diff --git a/mm/mempool.c b/mm/mempool.c
+index d7bbf1189db9..9d1cc2a7835b 100644
+--- a/mm/mempool.c
++++ b/mm/mempool.c
+@@ -11,6 +11,7 @@
+  */
+ 
+ #include <linux/mm.h>
++#include <linux/order0_provenance.h>
+ #include <linux/slab.h>
+ #include <linux/highmem.h>
+ #include <linux/kasan.h>
+@@ -652,7 +653,12 @@ EXPORT_SYMBOL(mempool_kvfree);
+ void *mempool_alloc_pages(gfp_t gfp_mask, void *pool_data)
+ {
+ 	int order = (int)(long)pool_data;
+-	return alloc_pages_noprof(gfp_mask, order);
++	struct page *page = alloc_pages_noprof(gfp_mask, order);
++
++	if (page && !order)
++		order0_provenance_record_root(page_folio(page),
++					      ORDER0_SOURCE_MEMPOOL);
++	return page;
+ }
+ EXPORT_SYMBOL(mempool_alloc_pages);
+ 
+diff --git a/mm/order0_provenance.c b/mm/order0_provenance.c
+index 9b714222d00a..1349292d3d85 100644
+--- a/mm/order0_provenance.c
++++ b/mm/order0_provenance.c
+@@ -93,6 +93,7 @@ static const char * const order0_source_names[ORDER0_SOURCE_NR] = {
+ 	[ORDER0_SOURCE_PAGE_FRAG] = "page_frag",
+ 	[ORDER0_SOURCE_SPLICE] = "splice",
+ 	[ORDER0_SOURCE_KSM] = "ksm",
++	[ORDER0_SOURCE_MEMPOOL] = "mempool",
+ };
+ 
+ static const char * const order0_pcp_flow_names[ORDER0_PCP_FLOW_NR] = {
+-- 
+2.43.0
+

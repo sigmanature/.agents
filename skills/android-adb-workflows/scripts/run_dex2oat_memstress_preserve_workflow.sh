@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 PRESERVE_SCRIPT="$SCRIPT_DIR/adb_preserve_mutable_suspect_file.sh"
-MEMSTRESS_SCRIPT="$SCRIPT_DIR/../../android-thp-fallback-sampler/scripts/run_memstress_and_collect_logs.py"
+MEMSTRESS_SCRIPT="$SCRIPT_DIR/../../exp_framework/scripts/run_memstress_and_collect_logs.py"
 
 usage() {
   cat <<'EOF'

@@ -1,0 +1,61 @@
+From 1b4a181af7f60cd361ecedaa540531f132d4a79c Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 01:00:47 +0800
+Subject: [PATCH] mm: attribute balloon order-0 pages
+
+Change-Id: Ie284dfd5178983382681ba745c42927463e77ab3
+---
+ include/linux/order0_provenance.h | 1 +
+ mm/balloon_compaction.c           | 4 ++++
+ mm/order0_provenance.c            | 1 +
+ 3 files changed, 6 insertions(+)
+
+diff --git a/include/linux/order0_provenance.h b/include/linux/order0_provenance.h
+index 453ec167a381..b27492dc0c24 100644
+--- a/include/linux/order0_provenance.h
++++ b/include/linux/order0_provenance.h
+@@ -31,6 +31,7 @@ enum order0_alloc_source {
+ 	ORDER0_SOURCE_SPLICE,
+ 	ORDER0_SOURCE_KSM,
+ 	ORDER0_SOURCE_MEMPOOL,
++	ORDER0_SOURCE_BALLOON,
+ 	ORDER0_SOURCE_NR,
+ };
+ 
+diff --git a/mm/balloon_compaction.c b/mm/balloon_compaction.c
+index 03c5dbabb156..aa0f05a88184 100644
+--- a/mm/balloon_compaction.c
++++ b/mm/balloon_compaction.c
+@@ -7,6 +7,7 @@
+  * Copyright (C) 2012, Red Hat, Inc.  Rafael Aquini <aquini@redhat.com>
+  */
+ #include <linux/mm.h>
++#include <linux/order0_provenance.h>
+ #include <linux/slab.h>
+ #include <linux/export.h>
+ #include <linux/balloon_compaction.h>
+@@ -123,6 +124,9 @@ struct page *balloon_page_alloc(void)
+ 	struct page *page = alloc_page(balloon_mapping_gfp_mask() |
+ 				       __GFP_NOMEMALLOC | __GFP_NORETRY |
+ 				       __GFP_NOWARN);
++	if (page)
++		order0_provenance_record_root(page_folio(page),
++					      ORDER0_SOURCE_BALLOON);
+ 	return page;
+ }
+ EXPORT_SYMBOL_GPL(balloon_page_alloc);
+diff --git a/mm/order0_provenance.c b/mm/order0_provenance.c
+index 1349292d3d85..fc34f28a787c 100644
+--- a/mm/order0_provenance.c
++++ b/mm/order0_provenance.c
+@@ -94,6 +94,7 @@ static const char * const order0_source_names[ORDER0_SOURCE_NR] = {
+ 	[ORDER0_SOURCE_SPLICE] = "splice",
+ 	[ORDER0_SOURCE_KSM] = "ksm",
+ 	[ORDER0_SOURCE_MEMPOOL] = "mempool",
++	[ORDER0_SOURCE_BALLOON] = "balloon",
+ };
+ 
+ static const char * const order0_pcp_flow_names[ORDER0_PCP_FLOW_NR] = {
+-- 
+2.43.0
+
