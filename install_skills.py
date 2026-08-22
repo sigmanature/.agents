@@ -14,8 +14,13 @@
   python3 install_skills.py /path/to/skill_dir --scope project
   python3 install_skills.py /path/to/skill_dir --scope user
   python3 install_skills.py /path/to/skill_dir --force
+  python3 install_skills.py /path/to/skill_dir --link
   python3 install_skills.py /path/to/skill_dir --uninstall
   python3 install_skills.py "/path/to/skills/*"
+
+功能：
+  1. 默认模式：将一个 skill 目录集中安装到 ~/.agents/skills（移动源目录），并在各厂商 agent 目录下创建 skills/<同名软链接>。
+  2. --link 模式：源目录（如独立 git 仓库中的 skill）原地保留，只在 ~/.agents/skills 建软链接指向源，再为各厂商目录建软链接。
 """
 
 import argparse
@@ -362,6 +367,7 @@ def main() -> int:
     parser.add_argument("path", nargs="?", help="要安装的 skill 目录路径（支持通配符）")
     parser.add_argument("--scope", choices=["project", "user"], help="安装范围：project 或 user")
     parser.add_argument("--force", action="store_true", help="覆盖已存在目标/链接")
+    parser.add_argument("--link", action="store_true", help="链接模式：不移动源目录，在 ~/.agents/skills 建软链接指向源（适合独立 git 仓库中的 skill）")
     parser.add_argument("--max-depth", type=int, default=6, help="project 级递归搜索最大深度(默认 6)")
     parser.add_argument("--uninstall", action="store_true", help="卸载技能")
     args = parser.parse_args()
@@ -412,19 +418,35 @@ def main() -> int:
             print(f"\n[ERROR] 跳过 {src}：{e}", file=sys.stderr)
             continue
 
-        # ✅ 安装（移动到 ~/.agents/skills/<skill_name>）
-        try:
-            installed_skill = move_skill_dir(src, agent_root, force=args.force)
-            normalize_skill_manifest(installed_skill)
-        except Exception as e:
-            fail_count += 1
-            print(f"\n[ERROR] 移动 skill 失败（{src}）：{e}", file=sys.stderr)
-            continue
+        # ✅ 安装（链接模式：源仓库原地保留；默认模式：移动到 ~/.agents/skills/<skill_name>）
+        if args.link:
+            link_target = agent_root / src.name
+            try:
+                status = ensure_symlink(link_target, src.resolve(), force=args.force)
+            except Exception as e:
+                fail_count += 1
+                print(f"\n[ERROR] 链接 skill 失败（{src}）：{e}", file=sys.stderr)
+                continue
 
-        skill_name = installed_skill.name
-        target = installed_skill.resolve()
-        print(f"\n[OK] Skill 已安装到: {target}")
+            manifest, _ = parse_skill_frontmatter(src)
+            if manifest.name != "SKILL.md":
+                print(f"[WARN] {manifest} 只有小写 skill.md，部分厂商可能不识别；建议在源仓库中补齐 SKILL.md")
 
+            target = link_target.resolve()
+            print(f"\n[OK] Skill 已链接到: {target} ({status})")
+        else:
+            try:
+                installed_skill = move_skill_dir(src, agent_root, force=args.force)
+                normalize_skill_manifest(installed_skill)
+            except Exception as e:
+                fail_count += 1
+                print(f"\n[ERROR] 移动 skill 失败（{src}）：{e}", file=sys.stderr)
+                continue
+
+            target = installed_skill.resolve()
+            print(f"\n[OK] Skill 已安装到: {target}")
+
+        skill_name = src.name
         # ✅ 建立 vendor 软链
         if vendor_dirs:
             print(f"[INFO] 将在 {len(vendor_dirs)} 个厂商目录下创建 skills/ 并添加软链接：{skill_name}\n")

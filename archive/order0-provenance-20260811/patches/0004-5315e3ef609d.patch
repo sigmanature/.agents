@@ -1,0 +1,105 @@
+From 5315e3ef609d6c47acd789bf4a2935e121b00aba Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Mon, 3 Aug 2026 16:56:43 +0800
+Subject: [PATCH] drm/virtio: identify order-0 backing shmem folios
+
+Change-Id: I356351e3e91b4484bb9b1bb4f1b5fd1ed3a0497b
+---
+ drivers/gpu/drm/virtio/virtgpu_object.c |  3 +++
+ include/linux/shmem_fs.h                |  4 ++++
+ mm/shmem.c                              | 18 ++++++++++++++++++
+ 3 files changed, 25 insertions(+)
+
+diff --git a/drivers/gpu/drm/virtio/virtgpu_object.c b/drivers/gpu/drm/virtio/virtgpu_object.c
+index e6363c887500..ea32b57737e9 100644
+--- a/drivers/gpu/drm/virtio/virtgpu_object.c
++++ b/drivers/gpu/drm/virtio/virtgpu_object.c
+@@ -24,6 +24,7 @@
+  */
+ 
+ #include <linux/dma-mapping.h>
++#include <linux/shmem_fs.h>
+ #include <linux/moduleparam.h>
+ 
+ #include "virtgpu_drv.h"
+@@ -218,6 +219,8 @@ int virtio_gpu_object_create(struct virtio_gpu_device *vgdev,
+ 	shmem_obj = drm_gem_shmem_create(vgdev->ddev, params->size);
+ 	if (IS_ERR(shmem_obj))
+ 		return PTR_ERR(shmem_obj);
++	shmem_set_order0_source(shmem_obj->base.filp,
++			       ORDER0_SOURCE_VIRTIO_DRM_SHMEM);
+ 	bo = gem_to_virtio_gpu_obj(&shmem_obj->base);
+ 
+ 	ret = virtio_gpu_resource_id_get(vgdev, &bo->hw_res_handle);
+diff --git a/include/linux/shmem_fs.h b/include/linux/shmem_fs.h
+index 0e47465ef0fd..2756a0aab06a 100644
+--- a/include/linux/shmem_fs.h
++++ b/include/linux/shmem_fs.h
+@@ -10,6 +10,7 @@
+ #include <linux/xattr.h>
+ #include <linux/fs_parser.h>
+ #include <linux/userfaultfd_k.h>
++#include <linux/order0_provenance.h>
+ 
+ struct swap_iocb;
+ 
+@@ -23,6 +24,7 @@ struct shmem_inode_info {
+ 	spinlock_t		lock;
+ 	unsigned int		seals;		/* shmem seals */
+ 	unsigned long		flags;
++	u8			order0_source;
+ 	unsigned long		alloced;	/* data pages alloced to file */
+ 	unsigned long		swapped;	/* subtotal assigned to swap */
+ 	union {
+@@ -94,6 +96,8 @@ extern struct file *shmem_kernel_file_setup(const char *name, loff_t size,
+ 					    unsigned long flags);
+ extern struct file *shmem_file_setup_with_mnt(struct vfsmount *mnt,
+ 		const char *name, loff_t size, unsigned long flags);
++extern void shmem_set_order0_source(struct file *file,
++				   enum order0_alloc_source source);
+ extern int shmem_zero_setup(struct vm_area_struct *);
+ extern unsigned long shmem_get_unmapped_area(struct file *, unsigned long addr,
+ 		unsigned long len, unsigned long pgoff, unsigned long flags);
+diff --git a/mm/shmem.c b/mm/shmem.c
+index ab24d671c2dd..9c484ff80209 100644
+--- a/mm/shmem.c
++++ b/mm/shmem.c
+@@ -30,6 +30,7 @@
+ #include <linux/file.h>
+ #include <linux/fileattr.h>
+ #include <linux/mm.h>
++#include <linux/order0_provenance.h>
+ #include <linux/random.h>
+ #include <linux/sched/signal.h>
+ #include <linux/export.h>
+@@ -1875,10 +1876,27 @@ static struct folio *shmem_alloc_folio(gfp_t gfp, int order,
+ 	mpol = shmem_get_pgoff_policy(info, index, order, &ilx);
+ 	folio = folio_alloc_mpol(gfp, order, mpol, ilx, numa_node_id());
+ 	mpol_cond_put(mpol);
++	if (folio) {
++		enum order0_alloc_source source = READ_ONCE(info->order0_source);
++
++		if (source == ORDER0_SOURCE_UNKNOWN || source >= ORDER0_SOURCE_NR)
++			source = ORDER0_SOURCE_SHMEM;
++		order0_provenance_record_root(folio, source);
++	}
+ 
+ 	return folio;
+ }
+ 
++void shmem_set_order0_source(struct file *file,
++			     enum order0_alloc_source source)
++{
++	if (!file || source >= ORDER0_SOURCE_NR)
++		return;
++
++	WRITE_ONCE(SHMEM_I(file_inode(file))->order0_source, source);
++}
++EXPORT_SYMBOL_GPL(shmem_set_order0_source);
++
+ static struct folio *shmem_alloc_and_add_folio(struct vm_fault *vmf,
+ 		gfp_t gfp, struct inode *inode, pgoff_t index,
+ 		struct mm_struct *fault_mm, unsigned long orders)
+-- 
+2.43.0
+

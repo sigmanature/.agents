@@ -1,0 +1,38 @@
+# SMOKE: order0_fragment_sampler.py 标准化搬迁
+
+- 日期: 2026-08-11
+- 任务: 把 collect_order0_fragment_samples.py 改名搬迁进 android-thp-fallback-sampler skill 作为标准组件
+- 执行者: 子 agent（build 任务）
+
+## 变更清单
+
+| 步骤 | 结果 |
+|---|---|
+| 1. 复制到 skill 新位置并 chmod +x | PASS（`/home/nzzhao/.agents/skills/android-thp-fallback-sampler/scripts/order0_fragment_sampler.py`，-rwxr-xr-x） |
+| 2. 新旧文件内容一致（无 import 断裂；脚本自包含，仅标准库，未改采集逻辑） | PASS（md5 均为 0fe114b5319b61f0af3a6b8e9d9a3647） |
+| 3. 调用方备份 | PASS（`run_order0_distribution_longtest.sh.bak.1786377446`） |
+| 4. 调用方第 7 行默认路径更新（保留 `${ORDER0_SAMPLER:-...}` 可覆盖形式，其余逻辑未动） | PASS |
+| 5. 旧脚本归档为 `.moved.bak`（未删除） | PASS（`collect_order0_fragment_samples.py.moved.bak`，仍可执行） |
+| 6. mthp skill SKILL.md 登记新组件 | PASS（文件说明章节新增条目） |
+
+## 冒烟验证
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| 语法 | `python3 -c "import ast; ast.parse(...)"` | PASS |
+| 帮助 | `python3 新路径 --help` | PASS（exit 0，打印全部参数含 --expected-* 与 --device-probe） |
+| 调用方语法 | `bash -n run_order0_distribution_longtest.sh` | PASS |
+| 默认路径指向新址 | `grep '^ORDER0_SAMPLER'` | PASS（第 7 行指向 skill/scripts/order0_fragment_sampler.py） |
+| 新路径存在且可执行 | `test -x` | PASS |
+
+## 发现的问题（不在本次改动范围）
+
+- 任务背景称"唯一调用方"，但实际存在第二个执行脚本引用旧默认路径：
+  `/home/nzzhao/learn_os/android17/.worklog/tonight-order0-cow-20260804/diagnostic-runs/run_short_order0_diagnostic.sh:25`
+  `SAMPLER=${SAMPLER:-$ANDROID_ROOT/.worklog/scripts/collect_order0_fragment_samples.py}`
+  该脚本不在任务允许修改的文件清单内，本次未动。旧路径现指向不存在的 `.py`（已归档为 .moved.bak），该脚本默认值将失效；建议后续将该行改为指向新路径。
+- 其余 60 处旧名匹配均为 .md 检查点/ARCHITECT/会话历史等文档记录或已结束实验快照，不执行，不修改。
+
+## 越界声明
+
+否——仅改动任务清单内的文件：新采样器、run_order0_distribution_longtest.sh（含 .bak）、旧采样器归档、SKILL.md、本 SMOKE.txt。

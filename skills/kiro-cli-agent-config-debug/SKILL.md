@@ -77,7 +77,7 @@ Run from a harmless workspace:
 ```bash
 kiro-cli agent validate --path ~/.kiro/agents/full-access.json
 kiro-cli chat --agent full-access --no-interactive 'Use the shell tool to run pwd in the current directory, then answer with only the command output.'
-kiro-cli chat --agent full-access --no-interactive 'Use the file read tool, not shell, to read the first 5 lines of /home/nzzhao/.agents/skills/android-thp-fallback-sampler/SKILL.md. Then answer with only those lines.'
+kiro-cli chat --agent full-access --no-interactive 'Use the file read tool, not shell, to read the first 5 lines of /home/nzzhao/.agents/skills/exp_framework/SKILL.md. Then answer with only those lines.'
 kiro-cli chat --agent full-access --no-interactive 'Use the file write tool to create /tmp/kiro-full-access-smoke.txt with exactly this content: kiro full-access smoke ok. Then answer with only done.'
 ```
 

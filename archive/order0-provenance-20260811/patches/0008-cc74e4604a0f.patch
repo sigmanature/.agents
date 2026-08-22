@@ -1,0 +1,61 @@
+From cc74e4604a0f8f0c1a0dcd0ea7392e9a0fdda068 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 00:46:11 +0800
+Subject: [PATCH] mm: attribute page-fragment order-0 fallbacks
+
+Change-Id: I185a9a1e607bc352eee0a989c716cbdba2199d67
+---
+ include/linux/order0_provenance.h | 1 +
+ mm/order0_provenance.c            | 1 +
+ mm/page_frag_cache.c              | 4 ++++
+ 3 files changed, 6 insertions(+)
+
+diff --git a/include/linux/order0_provenance.h b/include/linux/order0_provenance.h
+index c20f03cf464d..13051dd16a79 100644
+--- a/include/linux/order0_provenance.h
++++ b/include/linux/order0_provenance.h
+@@ -27,6 +27,7 @@ enum order0_alloc_source {
+ 	ORDER0_SOURCE_PIPE_BUFFER,
+ 	ORDER0_SOURCE_SLAB,
+ 	ORDER0_SOURCE_ZSMALLOC,
++	ORDER0_SOURCE_PAGE_FRAG,
+ 	ORDER0_SOURCE_NR,
+ };
+ 
+diff --git a/mm/order0_provenance.c b/mm/order0_provenance.c
+index 18853ffb1ce3..f9e40fdfe416 100644
+--- a/mm/order0_provenance.c
++++ b/mm/order0_provenance.c
+@@ -90,6 +90,7 @@ static const char * const order0_source_names[ORDER0_SOURCE_NR] = {
+ 	[ORDER0_SOURCE_PIPE_BUFFER] = "pipe_buffer",
+ 	[ORDER0_SOURCE_SLAB] = "slab",
+ 	[ORDER0_SOURCE_ZSMALLOC] = "zsmalloc",
++	[ORDER0_SOURCE_PAGE_FRAG] = "page_frag",
+ };
+ 
+ static const char * const order0_pcp_flow_names[ORDER0_PCP_FLOW_NR] = {
+diff --git a/mm/page_frag_cache.c b/mm/page_frag_cache.c
+index d2423f30577e..7321a07384bb 100644
+--- a/mm/page_frag_cache.c
++++ b/mm/page_frag_cache.c
+@@ -17,6 +17,7 @@
+ #include <linux/gfp_types.h>
+ #include <linux/init.h>
+ #include <linux/mm.h>
++#include <linux/order0_provenance.h>
+ #include <linux/page_frag_cache.h>
+ #include "internal.h"
+ 
+@@ -63,6 +64,9 @@ static struct page *__page_frag_cache_refill(struct page_frag_cache *nc,
+ 		page = __alloc_pages(gfp, 0, numa_mem_id(), NULL);
+ 		order = 0;
+ 	}
++	if (page && !order)
++		order0_provenance_record_root(page_folio(page),
++					      ORDER0_SOURCE_PAGE_FRAG);
+ 
+ 	nc->encoded_page = page ?
+ 		encoded_page_create(page, order, page_is_pfmemalloc(page)) : 0;
+-- 
+2.43.0
+

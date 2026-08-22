@@ -1,0 +1,203 @@
+From 8e68d3d0ce61eb12c5cf68f69066e043fec08c3b Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Mon, 3 Aug 2026 21:19:30 +0800
+Subject: [PATCH] mm: separate order-0 and order-2 to different zones
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Port the experimental Cuttlefish zone-isolation policy from /home/nzzhao/下载/0001-mm-Seperate-order-0-and-order-2-to-different-zones.patch to the current allocator interfaces.
+
+Movable order-0 allocations target DMA32 and movable order-2-or-higher allocations target Normal. The patch also aligns reclaim indices, kswapd balance checks, Normal-zone buddy merging, and compaction behavior with that policy.
+
+Change-Id: I10cf1c6e93179b111104bd9d868717dcbefee24c
+---
+ include/linux/gfp.h | 25 +++++++++++++++++++++++++
+ mm/compaction.c     |  9 +++++++++
+ mm/page_alloc.c     | 17 +++++++++++++++--
+ mm/vmscan.c         | 15 ++++++++++++---
+ 4 files changed, 61 insertions(+), 5 deletions(-)
+
+diff --git a/include/linux/gfp.h b/include/linux/gfp.h
+index 623bee335383..82ce9aa34e7f 100644
+--- a/include/linux/gfp.h
++++ b/include/linux/gfp.h
+@@ -160,6 +160,31 @@ static inline enum zone_type gfp_zone(gfp_t flags)
+ 	return z;
+ }
+ 
++/**
++ * gfp_order_zone - determine the target zone based on allocation order
++ * @flags: gfp flags
++ * @order: allocation order
++ *
++ * For movable allocations:
++ *   order-0 -> ZONE_DMA32
++ *   order-2 -> ZONE_NORMAL
++ * Non-movable allocations follow normal gfp_zone() rules.
++ */
++static inline enum zone_type gfp_order_zone(gfp_t flags, int order)
++{
++	enum zone_type z = gfp_zone(flags);
++
++	if (!(flags & __GFP_MOVABLE))
++		return z;
++
++	if (order == 0)
++		return min_t(enum zone_type, z, ZONE_DMA32);
++	if (order >= 2)
++		return min_t(enum zone_type, z, ZONE_NORMAL);
++
++	return z;
++}
++
+ /*
+  * There is only one page-allocator function, and two main namespaces to
+  * it. The alloc_page*() variants return 'struct page *' and as such
+diff --git a/mm/compaction.c b/mm/compaction.c
+index 54c51b1b286b..60b6a55cb120 100644
+--- a/mm/compaction.c
++++ b/mm/compaction.c
+@@ -2838,6 +2838,9 @@ enum compact_result try_to_compact_pages(gfp_t gfp_mask, unsigned int order,
+ 			!__cpuset_zone_allowed(zone, gfp_mask))
+ 				continue;
+ 
++		if (zone_idx(zone) == ZONE_NORMAL)
++			continue;
++
+ 		if (prio > MIN_COMPACT_PRIORITY
+ 					&& compaction_deferred(zone, order)) {
+ 			rc = max_t(enum compact_result, COMPACT_DEFERRED, rc);
+@@ -2915,6 +2918,9 @@ static int compact_node(pg_data_t *pgdat, bool proactive)
+ 		if (fatal_signal_pending(current))
+ 			return -EINTR;
+ 
++		if (zone_idx(zone) == ZONE_NORMAL)
++			continue;
++
+ 		cc.zone = zone;
+ 
+ 		compact_zone(&cc, NULL);
+@@ -3045,6 +3051,9 @@ static bool kcompactd_node_suitable(pg_data_t *pgdat)
+ 		if (!populated_zone(zone))
+ 			continue;
+ 
++		if (zone_idx(zone) == ZONE_NORMAL)
++			continue;
++
+ 		ret = compaction_suit_allocation_order(zone,
+ 				pgdat->kcompactd_max_order,
+ 				highest_zoneidx, alloc_flags,
+diff --git a/mm/page_alloc.c b/mm/page_alloc.c
+index 54a263e62a7e..5fab8577feeb 100644
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -946,6 +946,14 @@ buddy_merge_likely(unsigned long pfn, unsigned long buddy_pfn,
+  * -- nyc
+  */
+ 
++static inline unsigned int zone_max_order(struct zone *zone)
++{
++	if (zone_idx(zone) == ZONE_NORMAL)
++		return 2;
++
++	return MAX_PAGE_ORDER;
++}
++
+ static inline void __free_one_page(struct page *page,
+ 		unsigned long pfn,
+ 		struct zone *zone, unsigned int order,
+@@ -966,7 +974,7 @@ static inline void __free_one_page(struct page *page,
+ 
+ 	account_freepages(zone, 1 << order, migratetype);
+ 
+-	while (order < MAX_PAGE_ORDER) {
++	while (order < zone_max_order(zone)) {
+ 		int buddy_mt = migratetype;
+ 
+ 		if (compaction_capture(capc, page, order, migratetype)) {
+@@ -3821,6 +3829,11 @@ get_page_from_freelist_raw(gfp_t gfp_mask, unsigned int order, int alloc_flags,
+ 		struct page *page;
+ 		unsigned long mark;
+ 
++		if ((gfp_mask & __GFP_MOVABLE) &&
++		    ((order == 0 && zone_idx(zone) != ZONE_DMA32) ||
++		     (order >= 2 && zone_idx(zone) != ZONE_NORMAL)))
++			continue;
++
+ 		if (cpusets_enabled() &&
+ 			(alloc_flags & ALLOC_CPUSET) &&
+ 			!__cpuset_zone_allowed(zone, gfp_mask))
+@@ -5060,7 +5073,7 @@ static inline bool prepare_alloc_pages(gfp_t gfp_mask, unsigned int order,
+ 		struct alloc_context *ac, gfp_t *alloc_gfp,
+ 		unsigned int *alloc_flags)
+ {
+-	ac->highest_zoneidx = gfp_zone(gfp_mask);
++	ac->highest_zoneidx = gfp_order_zone(gfp_mask, order);
+ 	ac->zonelist = node_zonelist(preferred_nid, gfp_mask);
+ 	ac->nodemask = nodemask;
+ 	ac->migratetype = gfp_migratetype(gfp_mask);
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index 9c2866f947b8..1c17fa7890bb 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -6716,7 +6716,7 @@ static void shrink_zones(struct zonelist *zonelist, struct scan_control *sc)
+ 	orig_mask = sc->gfp_mask;
+ 	if (buffer_heads_over_limit) {
+ 		sc->gfp_mask |= __GFP_HIGHMEM;
+-		sc->reclaim_idx = gfp_zone(sc->gfp_mask);
++		sc->reclaim_idx = gfp_order_zone(sc->gfp_mask, sc->order);
+ 	}
+ 
+ 	for_each_zone_zonelist_nodemask(zone, z, zonelist,
+@@ -7067,7 +7067,7 @@ unsigned long try_to_free_pages(struct zonelist *zonelist, int order,
+ 	struct scan_control sc = {
+ 		.nr_to_reclaim = SWAP_CLUSTER_MAX,
+ 		.gfp_mask = current_gfp_context(gfp_mask),
+-		.reclaim_idx = gfp_zone(gfp_mask),
++		.reclaim_idx = gfp_order_zone(gfp_mask, order),
+ 		.order = order,
+ 		.nodemask = nodemask,
+ 		.priority = DEF_PRIORITY,
+@@ -7271,6 +7271,11 @@ static bool pgdat_balanced(pg_data_t *pgdat, int order, int highest_zoneidx,
+ 		unsigned long free_pages;
+ 		unsigned long free_order2;
+ 
++		if (order == 0 && zone_idx(zone) != ZONE_DMA32)
++			continue;
++		if (order >= 2 && zone_idx(zone) != ZONE_NORMAL)
++			continue;
++
+ 		if (sysctl_numa_balancing_mode & NUMA_BALANCING_MEMORY_TIERING)
+ 			mark = promo_wmark_pages(zone);
+ 		else
+@@ -7939,6 +7944,7 @@ enum kswapd_wake_result wakeup_kswapd(struct zone *zone, gfp_t gfp_flags,
+ {
+ 	pg_data_t *pgdat;
+ 	enum zone_type curr_idx;
++	enum zone_type order_idx = gfp_order_zone(gfp_flags, order);
+ 
+ 	if (!managed_zone(zone))
+ 		return KSWAPD_WAKEUP_UNMANAGED_ZONE;
+@@ -7946,6 +7952,9 @@ enum kswapd_wake_result wakeup_kswapd(struct zone *zone, gfp_t gfp_flags,
+ 	if (!cpuset_zone_allowed(zone, gfp_flags))
+ 		return KSWAPD_WAKEUP_CPUSET_DENIED;
+ 
++	if (highest_zoneidx > order_idx)
++		highest_zoneidx = order_idx;
++
+ 	pgdat = zone->zone_pgdat;
+ 	curr_idx = READ_ONCE(pgdat->kswapd_highest_zoneidx);
+ 
+@@ -8260,7 +8269,7 @@ int node_reclaim(struct pglist_data *pgdat, gfp_t gfp_mask, unsigned int order)
+ 		.may_writepage = !!(node_reclaim_mode & RECLAIM_WRITE),
+ 		.may_unmap = !!(node_reclaim_mode & RECLAIM_UNMAP),
+ 		.may_swap = 1,
+-		.reclaim_idx = gfp_zone(gfp_mask),
++		.reclaim_idx = gfp_order_zone(gfp_mask, order),
+ 	};
+ 
+ 	/*
+-- 
+2.43.0
+

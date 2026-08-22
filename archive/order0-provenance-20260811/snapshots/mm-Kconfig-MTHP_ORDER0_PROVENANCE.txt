@@ -1,0 +1,4 @@
+config MTHP_ORDER0_PROVENANCE
+	bool
+	depends on PAGE_EXTENSION
+	default y

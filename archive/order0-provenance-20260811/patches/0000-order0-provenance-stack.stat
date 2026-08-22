@@ -1,0 +1,182 @@
+e54cb638542f mm: add order-0 provenance core
+
+ include/linux/mmzone.h            |   3 +
+ include/linux/order0_provenance.h | 122 +++++++++++
+ mm/Kconfig                        |   4 +
+ mm/Makefile                       |   1 +
+ mm/order0_provenance.c            | 436 ++++++++++++++++++++++++++++++++++++++
+ mm/page_ext.c                     |   4 +
+ mm/vmstat.c                       |   5 +
+ 7 files changed, 575 insertions(+)
+
+dc103297b71e mm: wire order-0 provenance into allocator lifecycle
+
+ mm/page_alloc.c | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+082896c10b59 mm: tag order-0 allocation sources
+
+ include/linux/mm.h      |  4 ++++
+ include/linux/pagemap.h |  6 +++++-
+ mm/filemap.c            |  8 +++++---
+ mm/huge_memory.c        |  7 ++++++-
+ mm/memory.c             | 30 +++++++++++++++++++++++++++---
+ mm/mmu_gather.c         |  5 +++++
+ mm/percpu-vm.c          |  2 ++
+ mm/slub.c               |  2 ++
+ mm/swap_state.c         |  2 ++
+ mm/userfaultfd.c        |  4 ++++
+ mm/zsmalloc.c           |  4 ++++
+ 11 files changed, 66 insertions(+), 8 deletions(-)
+
+5315e3ef609d drm/virtio: identify order-0 backing shmem folios
+
+ drivers/gpu/drm/virtio/virtgpu_object.c |  3 +++
+ include/linux/shmem_fs.h                |  4 ++++
+ mm/shmem.c                              | 18 ++++++++++++++++++
+ 3 files changed, 25 insertions(+)
+
+ea9e66f67d91 fs: tag order-0 pipe buffer allocations
+
+ fs/pipe.c | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+845efaf794b4 binder: tag order-0 buffer allocations
+
+ drivers/android/binder_alloc.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+941d6e947147 mm: classify order-0 COW parent provenance failures
+
+ mm/order0_provenance.c | 110 +++++++++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 107 insertions(+), 3 deletions(-)
+
+cc74e4604a0f mm: attribute page-fragment order-0 fallbacks
+
+ include/linux/order0_provenance.h | 1 +
+ mm/order0_provenance.c            | 1 +
+ mm/page_frag_cache.c              | 4 ++++
+ 3 files changed, 6 insertions(+)
+
+a6f894005d79 fs: attribute splice order-0 pages
+
+ fs/splice.c                       | 4 ++++
+ include/linux/order0_provenance.h | 1 +
+ mm/order0_provenance.c            | 1 +
+ 3 files changed, 6 insertions(+)
+
+d9cb030c411c mm: attribute KSM order-0 replacement pages
+
+ include/linux/order0_provenance.h | 1 +
+ mm/ksm.c                          | 2 ++
+ mm/order0_provenance.c            | 1 +
+ 3 files changed, 4 insertions(+)
+
+05749c46c3b0 mm: attribute mempool order-0 pages
+
+ include/linux/order0_provenance.h | 1 +
+ mm/mempool.c                      | 8 +++++++-
+ mm/order0_provenance.c            | 1 +
+ 3 files changed, 9 insertions(+), 1 deletion(-)
+
+1b4a181af7f6 mm: attribute balloon order-0 pages
+
+ include/linux/order0_provenance.h | 1 +
+ mm/balloon_compaction.c           | 4 ++++
+ mm/order0_provenance.c            | 1 +
+ 3 files changed, 6 insertions(+)
+
+c2861688b1b8 mm: preserve order-0 provenance across migration
+
+ include/linux/order0_provenance.h |  9 +++++++++
+ mm/migrate.c                      |  9 ++++++++-
+ mm/order0_provenance.c            | 32 ++++++++++++++++++++++++++++++++
+ 3 files changed, 49 insertions(+), 1 deletion(-)
+
+1aa40b97bf4e mm: preserve order-0 provenance across folio splits
+
+ include/linux/order0_provenance.h |  8 ++++++++
+ mm/huge_memory.c                  |  1 +
+ mm/order0_provenance.c            | 21 +++++++++++++++++++++
+ 3 files changed, 30 insertions(+)
+
+227373007f2f mm: attribute swap metadata order-0 pages
+
+ include/linux/order0_provenance.h | 1 +
+ mm/order0_provenance.c            | 1 +
+ mm/swapfile.c                     | 8 +++++++-
+ 3 files changed, 9 insertions(+), 1 deletion(-)
+
+7d08d34c9f63 mm: attribute secretmem order-0 pages
+
+ include/linux/order0_provenance.h | 1 +
+ mm/order0_provenance.c            | 1 +
+ mm/secretmem.c                    | 2 ++
+ 3 files changed, 4 insertions(+)
+
+5016d7c18008 mm: attribute vmalloc order-0 pages
+
+ include/linux/order0_provenance.h | 1 +
+ mm/order0_provenance.c            | 1 +
+ mm/vmalloc.c                      | 9 +++++++++
+ 3 files changed, 11 insertions(+)
+
+e7e7be519b5e dma-buf: attribute system heap order-0 pages
+
+ drivers/dma-buf/heaps/system_heap.c | 4 ++++
+ include/linux/order0_provenance.h   | 1 +
+ mm/order0_provenance.c              | 1 +
+ 3 files changed, 6 insertions(+)
+
+41754eb644d0 mm: count order-0 pages in PCP lists
+
+ include/linux/mmzone.h            |  1 +
+ include/linux/order0_provenance.h | 14 ++++++++++++++
+ mm/order0_provenance.c            | 33 +++++++++++++++++++++++++++++++++
+ mm/page_alloc.c                   | 14 +++++++++++---
+ mm/vmstat.c                       |  4 ++++
+ 5 files changed, 63 insertions(+), 3 deletions(-)
+
+cdf41c1cee2d mm: classify zero-page COW parents
+
+ include/linux/order0_provenance.h | 15 ++++++++++++---
+ mm/memory.c                       | 10 ++++++++--
+ mm/order0_provenance.c            | 19 ++++++++++++++++---
+ 3 files changed, 36 insertions(+), 8 deletions(-)
+
+0d1c567041d3 mm: attribute compaction migration pages
+
+ mm/compaction.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+7dde676d4e4e mm: add residual order-0 provenance buckets
+
+ include/linux/order0_provenance.h | 4 ++++
+ mm/order0_provenance.c            | 4 ++++
+ 2 files changed, 8 insertions(+)
+
+ed1719465afb mm: attribute compaction cleanup order-0 pages
+
+ mm/compaction.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+f07febba44cc erofs: attribute order-0 decompression pages
+
+ fs/erofs/zutil.c | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+bab87b73c09f zram: attribute temporary order-0 pages
+
+ drivers/block/zram/zram_drv.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+ed05c01e9f31 mm: attribute CMA order-0 pages
+
+ mm/page_alloc.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+186b00d7cc31 mm: make COW parent root tracing configurable
+
+ mm/order0_provenance.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+

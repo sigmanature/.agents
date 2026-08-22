@@ -1,0 +1,27 @@
+From ed1719465afb0b0ebe82a204f24a001bf2d2520f Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 04:45:12 +0800
+Subject: [PATCH] mm: attribute compaction cleanup order-0 pages
+
+Change-Id: I43c3a9c8cfca394ea6b154177f4c18a54aca243a
+---
+ mm/compaction.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/mm/compaction.c b/mm/compaction.c
+index b0d1b98a60bd..ab17632051d8 100644
+--- a/mm/compaction.c
++++ b/mm/compaction.c
+@@ -105,6 +105,9 @@ static unsigned long release_free_list(struct list_head *freepages)
+ 			 * that we can free them via __free_page.
+ 			 */
+ 			mark_allocated(page, order, __GFP_MOVABLE);
++			if (!order)
++				order0_provenance_record_root(page_folio(page),
++						ORDER0_SOURCE_COMPACTION_CLEANUP);
+ 			__free_pages(page, order);
+ 			if (pfn > high_pfn)
+ 				high_pfn = pfn;
+-- 
+2.43.0
+

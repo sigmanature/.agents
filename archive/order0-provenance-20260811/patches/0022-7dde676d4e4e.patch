@@ -1,0 +1,44 @@
+From 7dde676d4e4e16927b29b724d36b1426210b9090 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 04:44:50 +0800
+Subject: [PATCH] mm: add residual order-0 provenance buckets
+
+Change-Id: I31cd96261b1913e644cc293021018e0ebdb3b9e7
+---
+ include/linux/order0_provenance.h | 4 ++++
+ mm/order0_provenance.c            | 4 ++++
+ 2 files changed, 8 insertions(+)
+
+diff --git a/include/linux/order0_provenance.h b/include/linux/order0_provenance.h
+index 85604a507f31..435b310253ac 100644
+--- a/include/linux/order0_provenance.h
++++ b/include/linux/order0_provenance.h
+@@ -39,6 +39,10 @@ enum order0_alloc_source {
+ 	ORDER0_SOURCE_MEMPOOL,
+ 	ORDER0_SOURCE_BALLOON,
+ 	ORDER0_SOURCE_ZERO_PAGE,
++	ORDER0_SOURCE_COMPACTION_CLEANUP,
++	ORDER0_SOURCE_EROFS_DECOMPRESS,
++	ORDER0_SOURCE_ZRAM_TEMP,
++	ORDER0_SOURCE_CMA_CONTIG,
+ 	ORDER0_SOURCE_NR,
+ };
+ 
+diff --git a/mm/order0_provenance.c b/mm/order0_provenance.c
+index 90d11ef9dd83..6beb44feab3b 100644
+--- a/mm/order0_provenance.c
++++ b/mm/order0_provenance.c
+@@ -103,6 +103,10 @@ static const char * const order0_source_names[ORDER0_SOURCE_NR] = {
+ 	[ORDER0_SOURCE_MEMPOOL] = "mempool",
+ 	[ORDER0_SOURCE_BALLOON] = "balloon",
+ 	[ORDER0_SOURCE_ZERO_PAGE] = "zero_page",
++	[ORDER0_SOURCE_COMPACTION_CLEANUP] = "compaction_cleanup",
++	[ORDER0_SOURCE_EROFS_DECOMPRESS] = "erofs_decompress",
++	[ORDER0_SOURCE_ZRAM_TEMP] = "zram_temp",
++	[ORDER0_SOURCE_CMA_CONTIG] = "cma_contig",
+ };
+ 
+ static const char * const order0_pcp_flow_names[ORDER0_PCP_FLOW_NR] = {
+-- 
+2.43.0
+

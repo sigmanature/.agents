@@ -1,0 +1,1372 @@
+From 507a94fc9eb1c1558fc00912cc2a984704006bdf Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Mon, 3 Aug 2026 16:59:17 +0800
+Subject: [PATCH] x86: add Cuttlefish DMA32 capacity limit
+
+Change-Id: Idfb3b300c1616c14e8427649f82889080f40e1e3
+---
+ arch/x86/mm/init.c | 23 ++++++++++++++++++++++-
+ 1 file changed, 22 insertions(+), 1 deletion(-)
+
+diff --git a/arch/x86/mm/init.c b/arch/x86/mm/init.c
+index 7f1edbecdd7a..a7330fa2cb42 100644
+--- a/arch/x86/mm/init.c
++++ b/arch/x86/mm/init.c
+@@ -121,6 +121,26 @@ static bool __initdata can_use_brk_pgt = true;
+  */
+ static bool disable_dma32 __ro_after_init;
+ 
++#ifdef CONFIG_ZONE_DMA32
++static unsigned long __initdata cuttlefish_dma32_limit_pfn = MAX_DMA32_PFN;
++
++static int __init early_cuttlefish_dma32_limit_mb(char *buf)
++{
++	unsigned long limit_mb;
++	unsigned long min_mb = MAX_DMA_PFN >> (20 - PAGE_SHIFT);
++	unsigned long max_mb = MAX_DMA32_PFN >> (20 - PAGE_SHIFT);
++
++	if (!buf || kstrtoul(buf, 0, &limit_mb))
++		return -EINVAL;
++	if (limit_mb < min_mb || limit_mb > max_mb)
++		return -EINVAL;
++
++	cuttlefish_dma32_limit_pfn = limit_mb << (20 - PAGE_SHIFT);
++	return 0;
++}
++early_param("cuttlefish_dma32_limit_mb", early_cuttlefish_dma32_limit_mb);
++#endif
++
+ /*
+  * Pages returned are already directly mapped.
+  *
+@@ -1013,7 +1033,8 @@ void __init zone_sizes_init(void)
+ 	max_zone_pfns[ZONE_DMA]		= min(MAX_DMA_PFN, max_low_pfn);
+ #endif
+ #ifdef CONFIG_ZONE_DMA32
+-	max_zone_pfns[ZONE_DMA32]	= disable_dma32 ? 0 : min(MAX_DMA32_PFN, max_low_pfn);
++	max_zone_pfns[ZONE_DMA32]	= disable_dma32 ? 0 :
++		min(cuttlefish_dma32_limit_pfn, max_low_pfn);
+ #endif
+ 	max_zone_pfns[ZONE_NORMAL]	= max_low_pfn;
+ #ifdef CONFIG_HIGHMEM
+-- 
+2.43.0
+
+From a0d0aff957e480d0df880fe7c12d8a8b8d33c1d0 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Mon, 3 Aug 2026 17:01:48 +0800
+Subject: [PATCH] mm: add order-aware Cuttlefish DMA32 policy
+
+Change-Id: Iee7e2521a1f7309be02e86e85374c42a72b6982c
+---
+ mm/page_alloc.c | 65 ++++++++++++++++++++++++++++++++++++++++---------
+ 1 file changed, 54 insertions(+), 11 deletions(-)
+
+diff --git a/mm/page_alloc.c b/mm/page_alloc.c
+index 7f6da8638f87..ebadf336ed9e 100644
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -66,6 +66,39 @@
+ /* Proactive kswapd wakeup threshold for order-2 (defined in mm/vmscan.c). */
+ extern int kswapd_order2_wakeup_threshold;
+ 
++/*
++ * Temporary Cuttlefish experiment switch. When enabled, unconstrained
++ * order-0/1 allocations are directed to DMA32 and unconstrained order-2+
++ * allocations never fall back from Normal to DMA32.
++ */
++static bool force_order0_dma32_order2_no_fallback;
++module_param_named(force_order0_dma32_order2_no_fallback,
++			   force_order0_dma32_order2_no_fallback, bool, 0644);
++
++static inline void force_order_lt2_dma32(gfp_t *gfp_mask, unsigned int order)
++{
++	if (!READ_ONCE(force_order0_dma32_order2_no_fallback) ||
++	    order >= 2 ||
++	    (*gfp_mask & (__GFP_DMA | __GFP_DMA32)))
++		return;
++
++	*gfp_mask &= ~__GFP_HIGHMEM;
++	*gfp_mask |= __GFP_DMA32;
++}
++
++static inline bool force_order_ge2_skip_dma32_fallback(gfp_t gfp_mask,
++						 unsigned int order,
++						 const struct zone *zone)
++{
++#ifdef CONFIG_ZONE_DMA32
++	return READ_ONCE(force_order0_dma32_order2_no_fallback) &&
++		order >= 2 && zone_idx(zone) == ZONE_DMA32 &&
++		!(gfp_mask & (__GFP_DMA | __GFP_DMA32));
++#else
++	return false;
++#endif
++}
++
+ /* Free Page Internal flags: for internal, non-pcp variants of free_pages(). */
+ typedef int __bitwise fpi_t;
+ 
+@@ -3797,6 +3830,9 @@ get_page_from_freelist_raw(gfp_t gfp_mask, unsigned int order, int alloc_flags,
+ 		struct page *page;
+ 		unsigned long mark;
+ 
++		if (force_order_ge2_skip_dma32_fallback(gfp_mask, order, zone))
++			continue;
++
+ 		if (cpusets_enabled() &&
+ 			(alloc_flags & ALLOC_CPUSET) &&
+ 			!__cpuset_zone_allowed(zone, gfp_mask))
+@@ -5017,15 +5053,21 @@ __alloc_pages_slowpath(gfp_t gfp_mask, unsigned int order,
+ 	return page;
+ }
+ 
+-static inline bool prepare_alloc_pages(gfp_t gfp_mask, unsigned int order,
++static inline bool prepare_alloc_pages(gfp_t *gfp_mask, unsigned int order,
+ 		int preferred_nid, nodemask_t *nodemask,
+ 		struct alloc_context *ac, gfp_t *alloc_gfp,
+ 		unsigned int *alloc_flags)
+ {
+-	ac->highest_zoneidx = gfp_zone(gfp_mask);
+-	ac->zonelist = node_zonelist(preferred_nid, gfp_mask);
++	gfp_t effective_gfp = *gfp_mask;
++
++	force_order_lt2_dma32(&effective_gfp, order);
++	*gfp_mask = effective_gfp;
++	force_order_lt2_dma32(alloc_gfp, order);
++
++	ac->highest_zoneidx = gfp_zone(effective_gfp);
++	ac->zonelist = node_zonelist(preferred_nid, effective_gfp);
+ 	ac->nodemask = nodemask;
+-	ac->migratetype = gfp_migratetype(gfp_mask);
++	ac->migratetype = gfp_migratetype(effective_gfp);
+ 
+ 	if (cpusets_enabled()) {
+ 		*alloc_gfp |= __GFP_HARDWALL;
+@@ -5039,20 +5081,20 @@ static inline bool prepare_alloc_pages(gfp_t gfp_mask, unsigned int order,
+ 			*alloc_flags |= ALLOC_CPUSET;
+ 	}
+ 
+-	might_alloc(gfp_mask);
++	might_alloc(effective_gfp);
+ 
+ 	/*
+ 	 * Don't invoke should_fail logic, since it may call
+ 	 * get_random_u32() and printk() which need to spin_lock.
+ 	 */
+ 	if (!(*alloc_flags & ALLOC_TRYLOCK) &&
+-	    should_fail_alloc_page(gfp_mask, order))
++	    should_fail_alloc_page(effective_gfp, order))
+ 		return false;
+ 
+-	*alloc_flags = gfp_to_alloc_flags_cma(gfp_mask, *alloc_flags);
++	*alloc_flags = gfp_to_alloc_flags_cma(effective_gfp, *alloc_flags);
+ 
+ 	/* Dirty zone balancing only done in the fast path */
+-	ac->spread_dirty_pages = (gfp_mask & __GFP_WRITE);
++	ac->spread_dirty_pages = (effective_gfp & __GFP_WRITE);
+ 
+ 	/*
+ 	 * The preferred zone is used for statistics but crucially it is
+@@ -5134,7 +5176,8 @@ unsigned long alloc_pages_bulk_noprof(gfp_t gfp, int preferred_nid,
+ 	/* May set ALLOC_NOFRAGMENT, fragmentation will return 1 page. */
+ 	gfp &= gfp_allowed_mask;
+ 	alloc_gfp = gfp;
+-	if (!prepare_alloc_pages(gfp, 0, preferred_nid, nodemask, &ac, &alloc_gfp, &alloc_flags))
++	if (!prepare_alloc_pages(&gfp, 0, preferred_nid, nodemask, &ac,
++				 &alloc_gfp, &alloc_flags))
+ 		goto out;
+ 	gfp = alloc_gfp;
+ 
+@@ -5260,7 +5303,7 @@ struct page *__alloc_frozen_pages_noprof(gfp_t gfp, unsigned int order,
+ 	 */
+ 	gfp = current_gfp_context(gfp);
+ 	alloc_gfp = gfp;
+-	if (!prepare_alloc_pages(gfp, order, preferred_nid, nodemask, &ac,
++	if (!prepare_alloc_pages(&gfp, order, preferred_nid, nodemask, &ac,
+ 			&alloc_gfp, &alloc_flags))
+ 		return NULL;
+ 
+@@ -7684,7 +7727,7 @@ struct page *alloc_frozen_pages_nolock_noprof(gfp_t gfp_flags, int nid, unsigned
+ 	if (nid == NUMA_NO_NODE)
+ 		nid = numa_node_id();
+ 
+-	prepare_alloc_pages(alloc_gfp, order, nid, NULL, &ac,
++	prepare_alloc_pages(&alloc_gfp, order, nid, NULL, &ac,
+ 			    &alloc_gfp, &alloc_flags);
+ 
+ 	/*
+-- 
+2.43.0
+
+From d2e5eb7f7cf0dac006bd00793ae45243a9d0859d Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Mon, 3 Aug 2026 17:03:47 +0800
+Subject: [PATCH] mm: add Cuttlefish Normal-zone watermark override
+
+Change-Id: I075d4095b15fdaa3feee1c26fb9d075f98f9b736
+---
+ mm/page_alloc.c | 75 +++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 75 insertions(+)
+
+diff --git a/mm/page_alloc.c b/mm/page_alloc.c
+index ebadf336ed9e..bbc5c1f7e7d4 100644
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -315,6 +315,7 @@ int min_free_kbytes = 1024;
+ int user_min_free_kbytes = -1;
+ static int watermark_boost_factor __read_mostly = 15000;
+ static int watermark_scale_factor = 10;
++static atomic64_t cuttlefish_normal_wmark_low_high_kbytes = ATOMIC64_INIT(0);
+ int defrag_mode;
+ 
+ /* movable_zone is the "real" zone pages in ZONE_MOVABLE are taken from */
+@@ -6489,6 +6490,11 @@ static void __setup_per_zone_wmarks(void)
+ 
+ 	for_each_zone(zone) {
+ 		u64 tmp;
++		u64 normal_wmark_targets;
++		unsigned long normal_low_kbytes;
++		unsigned long normal_high_kbytes;
++		unsigned long normal_low_pages;
++		unsigned long normal_high_pages;
+ 
+ 		spin_lock_irqsave(&zone->lock, flags);
+ 		tmp = (u64)pages_min * zone_managed_pages(zone);
+@@ -6529,6 +6535,21 @@ static void __setup_per_zone_wmarks(void)
+ 		zone->_watermark[WMARK_LOW]  = min_wmark_pages(zone) + tmp;
+ 		zone->_watermark[WMARK_HIGH] = low_wmark_pages(zone) + tmp;
+ 		zone->_watermark[WMARK_PROMO] = high_wmark_pages(zone) + tmp;
++
++		normal_wmark_targets = atomic64_read(
++			&cuttlefish_normal_wmark_low_high_kbytes);
++		normal_low_kbytes = lower_32_bits(normal_wmark_targets);
++		normal_high_kbytes = upper_32_bits(normal_wmark_targets);
++		normal_low_pages = normal_low_kbytes >> (PAGE_SHIFT - 10);
++		normal_high_pages = normal_high_kbytes >> (PAGE_SHIFT - 10);
++		if (zone_idx(zone) == ZONE_NORMAL && normal_low_pages &&
++		    normal_high_pages > normal_low_pages &&
++		    normal_low_pages > min_wmark_pages(zone) &&
++		    normal_high_pages < zone_managed_pages(zone)) {
++			zone->_watermark[WMARK_LOW] = normal_low_pages;
++			zone->_watermark[WMARK_HIGH] = normal_high_pages;
++			zone->_watermark[WMARK_PROMO] = normal_high_pages + tmp;
++		}
+ 		trace_mm_setup_per_zone_wmarks(zone);
+ 
+ 		spin_unlock_irqrestore(&zone->lock, flags);
+@@ -6656,6 +6677,53 @@ static int watermark_scale_factor_sysctl_handler(const struct ctl_table *table,
+ 	return 0;
+ }
+ 
++static int cuttlefish_normal_wmark_sysctl_handler(const struct ctl_table *table,
++		int write, void *buffer, size_t *length, loff_t *ppos)
++{
++	struct ctl_table table_copy = *table;
++	struct zone *zone;
++	unsigned long targets[2];
++	unsigned long low_pages;
++	unsigned long high_pages;
++	u64 current_targets;
++	bool found_normal = false;
++	int rc;
++
++	current_targets = atomic64_read(&cuttlefish_normal_wmark_low_high_kbytes);
++	targets[0] = lower_32_bits(current_targets);
++	targets[1] = upper_32_bits(current_targets);
++	table_copy.data = targets;
++	rc = proc_doulongvec_minmax(&table_copy, write, buffer, length, ppos);
++	if (rc || !write)
++		return rc;
++
++	if (!targets[0] && !targets[1])
++		goto apply;
++	if (!targets[0] || !targets[1] || targets[0] >= targets[1] ||
++	    targets[0] & ((PAGE_SIZE >> 10) - 1) ||
++	    targets[1] & ((PAGE_SIZE >> 10) - 1))
++		return -EINVAL;
++
++	low_pages = targets[0] >> (PAGE_SHIFT - 10);
++	high_pages = targets[1] >> (PAGE_SHIFT - 10);
++	for_each_populated_zone(zone) {
++		if (zone_idx(zone) != ZONE_NORMAL)
++			continue;
++		found_normal = true;
++		if (low_pages <= min_wmark_pages(zone) ||
++		    high_pages >= zone_managed_pages(zone))
++			return -EINVAL;
++	}
++	if (!found_normal)
++		return -ENODEV;
++
++apply:
++	atomic64_set(&cuttlefish_normal_wmark_low_high_kbytes,
++		((u64)targets[1] << 32) | targets[0]);
++	setup_per_zone_wmarks();
++	return 0;
++}
++
+ #ifdef CONFIG_NUMA
+ static void setup_min_unmapped_ratio(void)
+ {
+@@ -6802,6 +6870,13 @@ static const struct ctl_table page_alloc_sysctl_table[] = {
+ 		.extra1		= SYSCTL_ONE,
+ 		.extra2		= SYSCTL_THREE_THOUSAND,
+ 	},
++	{
++		.procname	= "cuttlefish_normal_wmark_low_high_kbytes",
++		.data		= &cuttlefish_normal_wmark_low_high_kbytes,
++		.maxlen		= sizeof(unsigned long) * 2,
++		.mode		= 0644,
++		.proc_handler	= cuttlefish_normal_wmark_sysctl_handler,
++	},
+ 	{
+ 		.procname	= "defrag_mode",
+ 		.data		= &defrag_mode,
+-- 
+2.43.0
+
+From 656a1bb7fb7bbeeb56001349f18506a260dbe6b9 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Mon, 3 Aug 2026 20:55:16 +0800
+Subject: [PATCH] Revert "mm: add order-aware Cuttlefish DMA32 policy"
+
+This reverts commit a0d0aff957e480d0df880fe7c12d8a8b8d33c1d0.
+---
+ mm/page_alloc.c | 65 +++++++++----------------------------------------
+ 1 file changed, 11 insertions(+), 54 deletions(-)
+
+diff --git a/mm/page_alloc.c b/mm/page_alloc.c
+index 3a5417f4595b..54a263e62a7e 100644
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -68,39 +68,6 @@
+ /* Proactive kswapd wakeup threshold for order-2 (defined in mm/vmscan.c). */
+ extern int kswapd_order2_wakeup_threshold;
+ 
+-/*
+- * Temporary Cuttlefish experiment switch. When enabled, unconstrained
+- * order-0/1 allocations are directed to DMA32 and unconstrained order-2+
+- * allocations never fall back from Normal to DMA32.
+- */
+-static bool force_order0_dma32_order2_no_fallback;
+-module_param_named(force_order0_dma32_order2_no_fallback,
+-			   force_order0_dma32_order2_no_fallback, bool, 0644);
+-
+-static inline void force_order_lt2_dma32(gfp_t *gfp_mask, unsigned int order)
+-{
+-	if (!READ_ONCE(force_order0_dma32_order2_no_fallback) ||
+-	    order >= 2 ||
+-	    (*gfp_mask & (__GFP_DMA | __GFP_DMA32)))
+-		return;
+-
+-	*gfp_mask &= ~__GFP_HIGHMEM;
+-	*gfp_mask |= __GFP_DMA32;
+-}
+-
+-static inline bool force_order_ge2_skip_dma32_fallback(gfp_t gfp_mask,
+-						 unsigned int order,
+-						 const struct zone *zone)
+-{
+-#ifdef CONFIG_ZONE_DMA32
+-	return READ_ONCE(force_order0_dma32_order2_no_fallback) &&
+-		order >= 2 && zone_idx(zone) == ZONE_DMA32 &&
+-		!(gfp_mask & (__GFP_DMA | __GFP_DMA32));
+-#else
+-	return false;
+-#endif
+-}
+-
+ /* Free Page Internal flags: for internal, non-pcp variants of free_pages(). */
+ typedef int __bitwise fpi_t;
+ 
+@@ -3854,9 +3821,6 @@ get_page_from_freelist_raw(gfp_t gfp_mask, unsigned int order, int alloc_flags,
+ 		struct page *page;
+ 		unsigned long mark;
+ 
+-		if (force_order_ge2_skip_dma32_fallback(gfp_mask, order, zone))
+-			continue;
+-
+ 		if (cpusets_enabled() &&
+ 			(alloc_flags & ALLOC_CPUSET) &&
+ 			!__cpuset_zone_allowed(zone, gfp_mask))
+@@ -5091,21 +5055,15 @@ __alloc_pages_slowpath(gfp_t gfp_mask, unsigned int order,
+ 	return page;
+ }
+ 
+-static inline bool prepare_alloc_pages(gfp_t *gfp_mask, unsigned int order,
++static inline bool prepare_alloc_pages(gfp_t gfp_mask, unsigned int order,
+ 		int preferred_nid, nodemask_t *nodemask,
+ 		struct alloc_context *ac, gfp_t *alloc_gfp,
+ 		unsigned int *alloc_flags)
+ {
+-	gfp_t effective_gfp = *gfp_mask;
+-
+-	force_order_lt2_dma32(&effective_gfp, order);
+-	*gfp_mask = effective_gfp;
+-	force_order_lt2_dma32(alloc_gfp, order);
+-
+-	ac->highest_zoneidx = gfp_zone(effective_gfp);
+-	ac->zonelist = node_zonelist(preferred_nid, effective_gfp);
++	ac->highest_zoneidx = gfp_zone(gfp_mask);
++	ac->zonelist = node_zonelist(preferred_nid, gfp_mask);
+ 	ac->nodemask = nodemask;
+-	ac->migratetype = gfp_migratetype(effective_gfp);
++	ac->migratetype = gfp_migratetype(gfp_mask);
+ 
+ 	if (cpusets_enabled()) {
+ 		*alloc_gfp |= __GFP_HARDWALL;
+@@ -5119,20 +5077,20 @@ static inline bool prepare_alloc_pages(gfp_t *gfp_mask, unsigned int order,
+ 			*alloc_flags |= ALLOC_CPUSET;
+ 	}
+ 
+-	might_alloc(effective_gfp);
++	might_alloc(gfp_mask);
+ 
+ 	/*
+ 	 * Don't invoke should_fail logic, since it may call
+ 	 * get_random_u32() and printk() which need to spin_lock.
+ 	 */
+ 	if (!(*alloc_flags & ALLOC_TRYLOCK) &&
+-	    should_fail_alloc_page(effective_gfp, order))
++	    should_fail_alloc_page(gfp_mask, order))
+ 		return false;
+ 
+-	*alloc_flags = gfp_to_alloc_flags_cma(effective_gfp, *alloc_flags);
++	*alloc_flags = gfp_to_alloc_flags_cma(gfp_mask, *alloc_flags);
+ 
+ 	/* Dirty zone balancing only done in the fast path */
+-	ac->spread_dirty_pages = (effective_gfp & __GFP_WRITE);
++	ac->spread_dirty_pages = (gfp_mask & __GFP_WRITE);
+ 
+ 	/*
+ 	 * The preferred zone is used for statistics but crucially it is
+@@ -5214,8 +5172,7 @@ unsigned long alloc_pages_bulk_noprof(gfp_t gfp, int preferred_nid,
+ 	/* May set ALLOC_NOFRAGMENT, fragmentation will return 1 page. */
+ 	gfp &= gfp_allowed_mask;
+ 	alloc_gfp = gfp;
+-	if (!prepare_alloc_pages(&gfp, 0, preferred_nid, nodemask, &ac,
+-				 &alloc_gfp, &alloc_flags))
++	if (!prepare_alloc_pages(gfp, 0, preferred_nid, nodemask, &ac, &alloc_gfp, &alloc_flags))
+ 		goto out;
+ 	gfp = alloc_gfp;
+ 
+@@ -5341,7 +5298,7 @@ struct page *__alloc_frozen_pages_noprof(gfp_t gfp, unsigned int order,
+ 	 */
+ 	gfp = current_gfp_context(gfp);
+ 	alloc_gfp = gfp;
+-	if (!prepare_alloc_pages(&gfp, order, preferred_nid, nodemask, &ac,
++	if (!prepare_alloc_pages(gfp, order, preferred_nid, nodemask, &ac,
+ 			&alloc_gfp, &alloc_flags))
+ 		return NULL;
+ 
+@@ -7856,7 +7813,7 @@ struct page *alloc_frozen_pages_nolock_noprof(gfp_t gfp_flags, int nid, unsigned
+ 	if (nid == NUMA_NO_NODE)
+ 		nid = numa_node_id();
+ 
+-	prepare_alloc_pages(&alloc_gfp, order, nid, NULL, &ac,
++	prepare_alloc_pages(alloc_gfp, order, nid, NULL, &ac,
+ 			    &alloc_gfp, &alloc_flags);
+ 
+ 	/*
+-- 
+2.43.0
+
+From 8e68d3d0ce61eb12c5cf68f69066e043fec08c3b Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Mon, 3 Aug 2026 21:19:30 +0800
+Subject: [PATCH] mm: separate order-0 and order-2 to different zones
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Port the experimental Cuttlefish zone-isolation policy from /home/nzzhao/下载/0001-mm-Seperate-order-0-and-order-2-to-different-zones.patch to the current allocator interfaces.
+
+Movable order-0 allocations target DMA32 and movable order-2-or-higher allocations target Normal. The patch also aligns reclaim indices, kswapd balance checks, Normal-zone buddy merging, and compaction behavior with that policy.
+
+Change-Id: I10cf1c6e93179b111104bd9d868717dcbefee24c
+---
+ include/linux/gfp.h | 25 +++++++++++++++++++++++++
+ mm/compaction.c     |  9 +++++++++
+ mm/page_alloc.c     | 17 +++++++++++++++--
+ mm/vmscan.c         | 15 ++++++++++++---
+ 4 files changed, 61 insertions(+), 5 deletions(-)
+
+diff --git a/include/linux/gfp.h b/include/linux/gfp.h
+index 623bee335383..82ce9aa34e7f 100644
+--- a/include/linux/gfp.h
++++ b/include/linux/gfp.h
+@@ -160,6 +160,31 @@ static inline enum zone_type gfp_zone(gfp_t flags)
+ 	return z;
+ }
+ 
++/**
++ * gfp_order_zone - determine the target zone based on allocation order
++ * @flags: gfp flags
++ * @order: allocation order
++ *
++ * For movable allocations:
++ *   order-0 -> ZONE_DMA32
++ *   order-2 -> ZONE_NORMAL
++ * Non-movable allocations follow normal gfp_zone() rules.
++ */
++static inline enum zone_type gfp_order_zone(gfp_t flags, int order)
++{
++	enum zone_type z = gfp_zone(flags);
++
++	if (!(flags & __GFP_MOVABLE))
++		return z;
++
++	if (order == 0)
++		return min_t(enum zone_type, z, ZONE_DMA32);
++	if (order >= 2)
++		return min_t(enum zone_type, z, ZONE_NORMAL);
++
++	return z;
++}
++
+ /*
+  * There is only one page-allocator function, and two main namespaces to
+  * it. The alloc_page*() variants return 'struct page *' and as such
+diff --git a/mm/compaction.c b/mm/compaction.c
+index 54c51b1b286b..60b6a55cb120 100644
+--- a/mm/compaction.c
++++ b/mm/compaction.c
+@@ -2838,6 +2838,9 @@ enum compact_result try_to_compact_pages(gfp_t gfp_mask, unsigned int order,
+ 			!__cpuset_zone_allowed(zone, gfp_mask))
+ 				continue;
+ 
++		if (zone_idx(zone) == ZONE_NORMAL)
++			continue;
++
+ 		if (prio > MIN_COMPACT_PRIORITY
+ 					&& compaction_deferred(zone, order)) {
+ 			rc = max_t(enum compact_result, COMPACT_DEFERRED, rc);
+@@ -2915,6 +2918,9 @@ static int compact_node(pg_data_t *pgdat, bool proactive)
+ 		if (fatal_signal_pending(current))
+ 			return -EINTR;
+ 
++		if (zone_idx(zone) == ZONE_NORMAL)
++			continue;
++
+ 		cc.zone = zone;
+ 
+ 		compact_zone(&cc, NULL);
+@@ -3045,6 +3051,9 @@ static bool kcompactd_node_suitable(pg_data_t *pgdat)
+ 		if (!populated_zone(zone))
+ 			continue;
+ 
++		if (zone_idx(zone) == ZONE_NORMAL)
++			continue;
++
+ 		ret = compaction_suit_allocation_order(zone,
+ 				pgdat->kcompactd_max_order,
+ 				highest_zoneidx, alloc_flags,
+diff --git a/mm/page_alloc.c b/mm/page_alloc.c
+index 54a263e62a7e..5fab8577feeb 100644
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -946,6 +946,14 @@ buddy_merge_likely(unsigned long pfn, unsigned long buddy_pfn,
+  * -- nyc
+  */
+ 
++static inline unsigned int zone_max_order(struct zone *zone)
++{
++	if (zone_idx(zone) == ZONE_NORMAL)
++		return 2;
++
++	return MAX_PAGE_ORDER;
++}
++
+ static inline void __free_one_page(struct page *page,
+ 		unsigned long pfn,
+ 		struct zone *zone, unsigned int order,
+@@ -966,7 +974,7 @@ static inline void __free_one_page(struct page *page,
+ 
+ 	account_freepages(zone, 1 << order, migratetype);
+ 
+-	while (order < MAX_PAGE_ORDER) {
++	while (order < zone_max_order(zone)) {
+ 		int buddy_mt = migratetype;
+ 
+ 		if (compaction_capture(capc, page, order, migratetype)) {
+@@ -3821,6 +3829,11 @@ get_page_from_freelist_raw(gfp_t gfp_mask, unsigned int order, int alloc_flags,
+ 		struct page *page;
+ 		unsigned long mark;
+ 
++		if ((gfp_mask & __GFP_MOVABLE) &&
++		    ((order == 0 && zone_idx(zone) != ZONE_DMA32) ||
++		     (order >= 2 && zone_idx(zone) != ZONE_NORMAL)))
++			continue;
++
+ 		if (cpusets_enabled() &&
+ 			(alloc_flags & ALLOC_CPUSET) &&
+ 			!__cpuset_zone_allowed(zone, gfp_mask))
+@@ -5060,7 +5073,7 @@ static inline bool prepare_alloc_pages(gfp_t gfp_mask, unsigned int order,
+ 		struct alloc_context *ac, gfp_t *alloc_gfp,
+ 		unsigned int *alloc_flags)
+ {
+-	ac->highest_zoneidx = gfp_zone(gfp_mask);
++	ac->highest_zoneidx = gfp_order_zone(gfp_mask, order);
+ 	ac->zonelist = node_zonelist(preferred_nid, gfp_mask);
+ 	ac->nodemask = nodemask;
+ 	ac->migratetype = gfp_migratetype(gfp_mask);
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index 9c2866f947b8..1c17fa7890bb 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -6716,7 +6716,7 @@ static void shrink_zones(struct zonelist *zonelist, struct scan_control *sc)
+ 	orig_mask = sc->gfp_mask;
+ 	if (buffer_heads_over_limit) {
+ 		sc->gfp_mask |= __GFP_HIGHMEM;
+-		sc->reclaim_idx = gfp_zone(sc->gfp_mask);
++		sc->reclaim_idx = gfp_order_zone(sc->gfp_mask, sc->order);
+ 	}
+ 
+ 	for_each_zone_zonelist_nodemask(zone, z, zonelist,
+@@ -7067,7 +7067,7 @@ unsigned long try_to_free_pages(struct zonelist *zonelist, int order,
+ 	struct scan_control sc = {
+ 		.nr_to_reclaim = SWAP_CLUSTER_MAX,
+ 		.gfp_mask = current_gfp_context(gfp_mask),
+-		.reclaim_idx = gfp_zone(gfp_mask),
++		.reclaim_idx = gfp_order_zone(gfp_mask, order),
+ 		.order = order,
+ 		.nodemask = nodemask,
+ 		.priority = DEF_PRIORITY,
+@@ -7271,6 +7271,11 @@ static bool pgdat_balanced(pg_data_t *pgdat, int order, int highest_zoneidx,
+ 		unsigned long free_pages;
+ 		unsigned long free_order2;
+ 
++		if (order == 0 && zone_idx(zone) != ZONE_DMA32)
++			continue;
++		if (order >= 2 && zone_idx(zone) != ZONE_NORMAL)
++			continue;
++
+ 		if (sysctl_numa_balancing_mode & NUMA_BALANCING_MEMORY_TIERING)
+ 			mark = promo_wmark_pages(zone);
+ 		else
+@@ -7939,6 +7944,7 @@ enum kswapd_wake_result wakeup_kswapd(struct zone *zone, gfp_t gfp_flags,
+ {
+ 	pg_data_t *pgdat;
+ 	enum zone_type curr_idx;
++	enum zone_type order_idx = gfp_order_zone(gfp_flags, order);
+ 
+ 	if (!managed_zone(zone))
+ 		return KSWAPD_WAKEUP_UNMANAGED_ZONE;
+@@ -7946,6 +7952,9 @@ enum kswapd_wake_result wakeup_kswapd(struct zone *zone, gfp_t gfp_flags,
+ 	if (!cpuset_zone_allowed(zone, gfp_flags))
+ 		return KSWAPD_WAKEUP_CPUSET_DENIED;
+ 
++	if (highest_zoneidx > order_idx)
++		highest_zoneidx = order_idx;
++
+ 	pgdat = zone->zone_pgdat;
+ 	curr_idx = READ_ONCE(pgdat->kswapd_highest_zoneidx);
+ 
+@@ -8260,7 +8269,7 @@ int node_reclaim(struct pglist_data *pgdat, gfp_t gfp_mask, unsigned int order)
+ 		.may_writepage = !!(node_reclaim_mode & RECLAIM_WRITE),
+ 		.may_unmap = !!(node_reclaim_mode & RECLAIM_UNMAP),
+ 		.may_swap = 1,
+-		.reclaim_idx = gfp_zone(gfp_mask),
++		.reclaim_idx = gfp_order_zone(gfp_mask, order),
+ 	};
+ 
+ 	/*
+-- 
+2.43.0
+
+From 61eea8e14e82d1f5c837c1b8ce437df5d96ebcfb Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Mon, 3 Aug 2026 21:22:51 +0800
+Subject: [PATCH] mm: gate order zone isolation with boot parameter
+
+Keep the order-0/order-2 zone-isolation policy disabled by default. Enable it only with order0_order2_zone_isolation=1 on the kernel command line.
+
+Use a static key so disabled builds retain the false branch at each hot policy check.
+
+Change-Id: I61c8659834bd64415bd09a8f1ccd4e237aa765ea
+---
+ include/linux/gfp.h | 11 +++++++++++
+ mm/compaction.c     |  9 ++++++---
+ mm/page_alloc.c     | 27 +++++++++++++++++++++++++--
+ mm/vmscan.c         |  6 ++++--
+ 4 files changed, 46 insertions(+), 7 deletions(-)
+
+diff --git a/include/linux/gfp.h b/include/linux/gfp.h
+index 82ce9aa34e7f..d703efa18c19 100644
+--- a/include/linux/gfp.h
++++ b/include/linux/gfp.h
+@@ -4,6 +4,7 @@
+ 
+ #include <linux/gfp_types.h>
+ 
++#include <linux/jump_label.h>
+ #include <linux/mmzone.h>
+ #include <linux/topology.h>
+ #include <linux/alloc_tag.h>
+@@ -160,6 +161,13 @@ static inline enum zone_type gfp_zone(gfp_t flags)
+ 	return z;
+ }
+ 
++DECLARE_STATIC_KEY_FALSE(order0_order2_zone_isolation_key);
++
++static inline bool order0_order2_zone_isolation_enabled(void)
++{
++	return static_branch_unlikely(&order0_order2_zone_isolation_key);
++}
++
+ /**
+  * gfp_order_zone - determine the target zone based on allocation order
+  * @flags: gfp flags
+@@ -174,6 +182,9 @@ static inline enum zone_type gfp_order_zone(gfp_t flags, int order)
+ {
+ 	enum zone_type z = gfp_zone(flags);
+ 
++	if (!order0_order2_zone_isolation_enabled())
++		return z;
++
+ 	if (!(flags & __GFP_MOVABLE))
+ 		return z;
+ 
+diff --git a/mm/compaction.c b/mm/compaction.c
+index 60b6a55cb120..38a7ce32af7b 100644
+--- a/mm/compaction.c
++++ b/mm/compaction.c
+@@ -2838,7 +2838,8 @@ enum compact_result try_to_compact_pages(gfp_t gfp_mask, unsigned int order,
+ 			!__cpuset_zone_allowed(zone, gfp_mask))
+ 				continue;
+ 
+-		if (zone_idx(zone) == ZONE_NORMAL)
++		if (order0_order2_zone_isolation_enabled() &&
++		    zone_idx(zone) == ZONE_NORMAL)
+ 			continue;
+ 
+ 		if (prio > MIN_COMPACT_PRIORITY
+@@ -2918,7 +2919,8 @@ static int compact_node(pg_data_t *pgdat, bool proactive)
+ 		if (fatal_signal_pending(current))
+ 			return -EINTR;
+ 
+-		if (zone_idx(zone) == ZONE_NORMAL)
++		if (order0_order2_zone_isolation_enabled() &&
++		    zone_idx(zone) == ZONE_NORMAL)
+ 			continue;
+ 
+ 		cc.zone = zone;
+@@ -3051,7 +3053,8 @@ static bool kcompactd_node_suitable(pg_data_t *pgdat)
+ 		if (!populated_zone(zone))
+ 			continue;
+ 
+-		if (zone_idx(zone) == ZONE_NORMAL)
++		if (order0_order2_zone_isolation_enabled() &&
++		    zone_idx(zone) == ZONE_NORMAL)
+ 			continue;
+ 
+ 		ret = compaction_suit_allocation_order(zone,
+diff --git a/mm/page_alloc.c b/mm/page_alloc.c
+index 5fab8577feeb..b74ebe1a6c78 100644
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -68,6 +68,27 @@
+ /* Proactive kswapd wakeup threshold for order-2 (defined in mm/vmscan.c). */
+ extern int kswapd_order2_wakeup_threshold;
+ 
++DEFINE_STATIC_KEY_FALSE(order0_order2_zone_isolation_key);
++
++static int __init order0_order2_zone_isolation_setup(char *str)
++{
++	bool enabled;
++	int ret;
++
++	ret = kstrtobool(str, &enabled);
++	if (ret)
++		return ret;
++
++	if (enabled) {
++		static_branch_enable(&order0_order2_zone_isolation_key);
++		pr_info("order0_order2_zone_isolation enabled\n");
++	}
++
++	return 0;
++}
++early_param("order0_order2_zone_isolation",
++	    order0_order2_zone_isolation_setup);
++
+ /* Free Page Internal flags: for internal, non-pcp variants of free_pages(). */
+ typedef int __bitwise fpi_t;
+ 
+@@ -948,7 +969,8 @@ buddy_merge_likely(unsigned long pfn, unsigned long buddy_pfn,
+ 
+ static inline unsigned int zone_max_order(struct zone *zone)
+ {
+-	if (zone_idx(zone) == ZONE_NORMAL)
++	if (order0_order2_zone_isolation_enabled() &&
++	    zone_idx(zone) == ZONE_NORMAL)
+ 		return 2;
+ 
+ 	return MAX_PAGE_ORDER;
+@@ -3829,7 +3851,8 @@ get_page_from_freelist_raw(gfp_t gfp_mask, unsigned int order, int alloc_flags,
+ 		struct page *page;
+ 		unsigned long mark;
+ 
+-		if ((gfp_mask & __GFP_MOVABLE) &&
++		if (order0_order2_zone_isolation_enabled() &&
++		    (gfp_mask & __GFP_MOVABLE) &&
+ 		    ((order == 0 && zone_idx(zone) != ZONE_DMA32) ||
+ 		     (order >= 2 && zone_idx(zone) != ZONE_NORMAL)))
+ 			continue;
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index 1c17fa7890bb..f8edc73a8972 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -7271,9 +7271,11 @@ static bool pgdat_balanced(pg_data_t *pgdat, int order, int highest_zoneidx,
+ 		unsigned long free_pages;
+ 		unsigned long free_order2;
+ 
+-		if (order == 0 && zone_idx(zone) != ZONE_DMA32)
++		if (order0_order2_zone_isolation_enabled() &&
++		    order == 0 && zone_idx(zone) != ZONE_DMA32)
+ 			continue;
+-		if (order >= 2 && zone_idx(zone) != ZONE_NORMAL)
++		if (order0_order2_zone_isolation_enabled() &&
++		    order >= 2 && zone_idx(zone) != ZONE_NORMAL)
+ 			continue;
+ 
+ 		if (sysctl_numa_balancing_mode & NUMA_BALANCING_MEMORY_TIERING)
+-- 
+2.43.0
+
+From 3c0af37c170b3a9f72fc854393a1c3b40ce3c5d4 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Tue, 4 Aug 2026 14:21:41 +0800
+Subject: [PATCH] mm: combine DMA32 order-0 allocation with zone balancing
+
+Change-Id: Id38c612a8b04432f0077f8cba0df69b98c468d26
+---
+ include/linux/gfp.h | 28 ----------------------
+ mm/compaction.c     | 12 ----------
+ mm/page_alloc.c     | 57 ++++++++++++++++++++++++---------------------
+ mm/vmscan.c         | 12 ++++------
+ 4 files changed, 34 insertions(+), 75 deletions(-)
+
+diff --git a/include/linux/gfp.h b/include/linux/gfp.h
+index d703efa18c19..34f4498aeda2 100644
+--- a/include/linux/gfp.h
++++ b/include/linux/gfp.h
+@@ -168,34 +168,6 @@ static inline bool order0_order2_zone_isolation_enabled(void)
+ 	return static_branch_unlikely(&order0_order2_zone_isolation_key);
+ }
+ 
+-/**
+- * gfp_order_zone - determine the target zone based on allocation order
+- * @flags: gfp flags
+- * @order: allocation order
+- *
+- * For movable allocations:
+- *   order-0 -> ZONE_DMA32
+- *   order-2 -> ZONE_NORMAL
+- * Non-movable allocations follow normal gfp_zone() rules.
+- */
+-static inline enum zone_type gfp_order_zone(gfp_t flags, int order)
+-{
+-	enum zone_type z = gfp_zone(flags);
+-
+-	if (!order0_order2_zone_isolation_enabled())
+-		return z;
+-
+-	if (!(flags & __GFP_MOVABLE))
+-		return z;
+-
+-	if (order == 0)
+-		return min_t(enum zone_type, z, ZONE_DMA32);
+-	if (order >= 2)
+-		return min_t(enum zone_type, z, ZONE_NORMAL);
+-
+-	return z;
+-}
+-
+ /*
+  * There is only one page-allocator function, and two main namespaces to
+  * it. The alloc_page*() variants return 'struct page *' and as such
+diff --git a/mm/compaction.c b/mm/compaction.c
+index 38a7ce32af7b..54c51b1b286b 100644
+--- a/mm/compaction.c
++++ b/mm/compaction.c
+@@ -2838,10 +2838,6 @@ enum compact_result try_to_compact_pages(gfp_t gfp_mask, unsigned int order,
+ 			!__cpuset_zone_allowed(zone, gfp_mask))
+ 				continue;
+ 
+-		if (order0_order2_zone_isolation_enabled() &&
+-		    zone_idx(zone) == ZONE_NORMAL)
+-			continue;
+-
+ 		if (prio > MIN_COMPACT_PRIORITY
+ 					&& compaction_deferred(zone, order)) {
+ 			rc = max_t(enum compact_result, COMPACT_DEFERRED, rc);
+@@ -2919,10 +2915,6 @@ static int compact_node(pg_data_t *pgdat, bool proactive)
+ 		if (fatal_signal_pending(current))
+ 			return -EINTR;
+ 
+-		if (order0_order2_zone_isolation_enabled() &&
+-		    zone_idx(zone) == ZONE_NORMAL)
+-			continue;
+-
+ 		cc.zone = zone;
+ 
+ 		compact_zone(&cc, NULL);
+@@ -3053,10 +3045,6 @@ static bool kcompactd_node_suitable(pg_data_t *pgdat)
+ 		if (!populated_zone(zone))
+ 			continue;
+ 
+-		if (order0_order2_zone_isolation_enabled() &&
+-		    zone_idx(zone) == ZONE_NORMAL)
+-			continue;
+-
+ 		ret = compaction_suit_allocation_order(zone,
+ 				pgdat->kcompactd_max_order,
+ 				highest_zoneidx, alloc_flags,
+diff --git a/mm/page_alloc.c b/mm/page_alloc.c
+index b74ebe1a6c78..165ee745d5ee 100644
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -89,6 +89,17 @@ static int __init order0_order2_zone_isolation_setup(char *str)
+ early_param("order0_order2_zone_isolation",
+ 	    order0_order2_zone_isolation_setup);
+ 
++static inline void force_order_lt2_dma32(gfp_t *gfp_mask, unsigned int order)
++{
++	if (!order0_order2_zone_isolation_enabled() ||
++	    order >= 2 ||
++	    (*gfp_mask & (__GFP_DMA | __GFP_DMA32)))
++		return;
++
++	*gfp_mask &= ~__GFP_HIGHMEM;
++	*gfp_mask |= __GFP_DMA32;
++}
++
+ /* Free Page Internal flags: for internal, non-pcp variants of free_pages(). */
+ typedef int __bitwise fpi_t;
+ 
+@@ -967,15 +978,6 @@ buddy_merge_likely(unsigned long pfn, unsigned long buddy_pfn,
+  * -- nyc
+  */
+ 
+-static inline unsigned int zone_max_order(struct zone *zone)
+-{
+-	if (order0_order2_zone_isolation_enabled() &&
+-	    zone_idx(zone) == ZONE_NORMAL)
+-		return 2;
+-
+-	return MAX_PAGE_ORDER;
+-}
+-
+ static inline void __free_one_page(struct page *page,
+ 		unsigned long pfn,
+ 		struct zone *zone, unsigned int order,
+@@ -996,7 +998,7 @@ static inline void __free_one_page(struct page *page,
+ 
+ 	account_freepages(zone, 1 << order, migratetype);
+ 
+-	while (order < zone_max_order(zone)) {
++	while (order < MAX_PAGE_ORDER) {
+ 		int buddy_mt = migratetype;
+ 
+ 		if (compaction_capture(capc, page, order, migratetype)) {
+@@ -3851,12 +3853,6 @@ get_page_from_freelist_raw(gfp_t gfp_mask, unsigned int order, int alloc_flags,
+ 		struct page *page;
+ 		unsigned long mark;
+ 
+-		if (order0_order2_zone_isolation_enabled() &&
+-		    (gfp_mask & __GFP_MOVABLE) &&
+-		    ((order == 0 && zone_idx(zone) != ZONE_DMA32) ||
+-		     (order >= 2 && zone_idx(zone) != ZONE_NORMAL)))
+-			continue;
+-
+ 		if (cpusets_enabled() &&
+ 			(alloc_flags & ALLOC_CPUSET) &&
+ 			!__cpuset_zone_allowed(zone, gfp_mask))
+@@ -5091,15 +5087,21 @@ __alloc_pages_slowpath(gfp_t gfp_mask, unsigned int order,
+ 	return page;
+ }
+ 
+-static inline bool prepare_alloc_pages(gfp_t gfp_mask, unsigned int order,
++static inline bool prepare_alloc_pages(gfp_t *gfp_mask, unsigned int order,
+ 		int preferred_nid, nodemask_t *nodemask,
+ 		struct alloc_context *ac, gfp_t *alloc_gfp,
+ 		unsigned int *alloc_flags)
+ {
+-	ac->highest_zoneidx = gfp_order_zone(gfp_mask, order);
+-	ac->zonelist = node_zonelist(preferred_nid, gfp_mask);
++	gfp_t effective_gfp = *gfp_mask;
++
++	force_order_lt2_dma32(&effective_gfp, order);
++	*gfp_mask = effective_gfp;
++	force_order_lt2_dma32(alloc_gfp, order);
++
++	ac->highest_zoneidx = gfp_zone(effective_gfp);
++	ac->zonelist = node_zonelist(preferred_nid, effective_gfp);
+ 	ac->nodemask = nodemask;
+-	ac->migratetype = gfp_migratetype(gfp_mask);
++	ac->migratetype = gfp_migratetype(effective_gfp);
+ 
+ 	if (cpusets_enabled()) {
+ 		*alloc_gfp |= __GFP_HARDWALL;
+@@ -5113,20 +5115,20 @@ static inline bool prepare_alloc_pages(gfp_t gfp_mask, unsigned int order,
+ 			*alloc_flags |= ALLOC_CPUSET;
+ 	}
+ 
+-	might_alloc(gfp_mask);
++	might_alloc(effective_gfp);
+ 
+ 	/*
+ 	 * Don't invoke should_fail logic, since it may call
+ 	 * get_random_u32() and printk() which need to spin_lock.
+ 	 */
+ 	if (!(*alloc_flags & ALLOC_TRYLOCK) &&
+-	    should_fail_alloc_page(gfp_mask, order))
++	    should_fail_alloc_page(effective_gfp, order))
+ 		return false;
+ 
+-	*alloc_flags = gfp_to_alloc_flags_cma(gfp_mask, *alloc_flags);
++	*alloc_flags = gfp_to_alloc_flags_cma(effective_gfp, *alloc_flags);
+ 
+ 	/* Dirty zone balancing only done in the fast path */
+-	ac->spread_dirty_pages = (gfp_mask & __GFP_WRITE);
++	ac->spread_dirty_pages = (effective_gfp & __GFP_WRITE);
+ 
+ 	/*
+ 	 * The preferred zone is used for statistics but crucially it is
+@@ -5208,7 +5210,8 @@ unsigned long alloc_pages_bulk_noprof(gfp_t gfp, int preferred_nid,
+ 	/* May set ALLOC_NOFRAGMENT, fragmentation will return 1 page. */
+ 	gfp &= gfp_allowed_mask;
+ 	alloc_gfp = gfp;
+-	if (!prepare_alloc_pages(gfp, 0, preferred_nid, nodemask, &ac, &alloc_gfp, &alloc_flags))
++	if (!prepare_alloc_pages(&gfp, 0, preferred_nid, nodemask, &ac,
++				 &alloc_gfp, &alloc_flags))
+ 		goto out;
+ 	gfp = alloc_gfp;
+ 
+@@ -5334,7 +5337,7 @@ struct page *__alloc_frozen_pages_noprof(gfp_t gfp, unsigned int order,
+ 	 */
+ 	gfp = current_gfp_context(gfp);
+ 	alloc_gfp = gfp;
+-	if (!prepare_alloc_pages(gfp, order, preferred_nid, nodemask, &ac,
++	if (!prepare_alloc_pages(&gfp, order, preferred_nid, nodemask, &ac,
+ 			&alloc_gfp, &alloc_flags))
+ 		return NULL;
+ 
+@@ -7849,7 +7852,7 @@ struct page *alloc_frozen_pages_nolock_noprof(gfp_t gfp_flags, int nid, unsigned
+ 	if (nid == NUMA_NO_NODE)
+ 		nid = numa_node_id();
+ 
+-	prepare_alloc_pages(alloc_gfp, order, nid, NULL, &ac,
++	prepare_alloc_pages(&alloc_gfp, order, nid, NULL, &ac,
+ 			    &alloc_gfp, &alloc_flags);
+ 
+ 	/*
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index f8edc73a8972..a4d3dd96d7e1 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -6716,7 +6716,7 @@ static void shrink_zones(struct zonelist *zonelist, struct scan_control *sc)
+ 	orig_mask = sc->gfp_mask;
+ 	if (buffer_heads_over_limit) {
+ 		sc->gfp_mask |= __GFP_HIGHMEM;
+-		sc->reclaim_idx = gfp_order_zone(sc->gfp_mask, sc->order);
++		sc->reclaim_idx = gfp_zone(sc->gfp_mask);
+ 	}
+ 
+ 	for_each_zone_zonelist_nodemask(zone, z, zonelist,
+@@ -7067,7 +7067,7 @@ unsigned long try_to_free_pages(struct zonelist *zonelist, int order,
+ 	struct scan_control sc = {
+ 		.nr_to_reclaim = SWAP_CLUSTER_MAX,
+ 		.gfp_mask = current_gfp_context(gfp_mask),
+-		.reclaim_idx = gfp_order_zone(gfp_mask, order),
++		.reclaim_idx = gfp_zone(gfp_mask),
+ 		.order = order,
+ 		.nodemask = nodemask,
+ 		.priority = DEF_PRIORITY,
+@@ -7272,7 +7272,7 @@ static bool pgdat_balanced(pg_data_t *pgdat, int order, int highest_zoneidx,
+ 		unsigned long free_order2;
+ 
+ 		if (order0_order2_zone_isolation_enabled() &&
+-		    order == 0 && zone_idx(zone) != ZONE_DMA32)
++		    order < 2 && zone_idx(zone) != ZONE_DMA32)
+ 			continue;
+ 		if (order0_order2_zone_isolation_enabled() &&
+ 		    order >= 2 && zone_idx(zone) != ZONE_NORMAL)
+@@ -7946,7 +7946,6 @@ enum kswapd_wake_result wakeup_kswapd(struct zone *zone, gfp_t gfp_flags,
+ {
+ 	pg_data_t *pgdat;
+ 	enum zone_type curr_idx;
+-	enum zone_type order_idx = gfp_order_zone(gfp_flags, order);
+ 
+ 	if (!managed_zone(zone))
+ 		return KSWAPD_WAKEUP_UNMANAGED_ZONE;
+@@ -7954,9 +7953,6 @@ enum kswapd_wake_result wakeup_kswapd(struct zone *zone, gfp_t gfp_flags,
+ 	if (!cpuset_zone_allowed(zone, gfp_flags))
+ 		return KSWAPD_WAKEUP_CPUSET_DENIED;
+ 
+-	if (highest_zoneidx > order_idx)
+-		highest_zoneidx = order_idx;
+-
+ 	pgdat = zone->zone_pgdat;
+ 	curr_idx = READ_ONCE(pgdat->kswapd_highest_zoneidx);
+ 
+@@ -8271,7 +8267,7 @@ int node_reclaim(struct pglist_data *pgdat, gfp_t gfp_mask, unsigned int order)
+ 		.may_writepage = !!(node_reclaim_mode & RECLAIM_WRITE),
+ 		.may_unmap = !!(node_reclaim_mode & RECLAIM_UNMAP),
+ 		.may_swap = 1,
+-		.reclaim_idx = gfp_order_zone(gfp_mask, order),
++		.reclaim_idx = gfp_zone(gfp_mask),
+ 	};
+ 
+ 	/*
+-- 
+2.43.0
+
+From f93ba2dabeb7d81c7c4c1b6f8c34f03e26d07dd7 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Tue, 11 Aug 2026 21:48:27 +0800
+Subject: [PATCH] mm: remove per-zone order2 trace context from pgdat_balanced
+
+Partially revert the order-2 kswapd diagnostics commit: drop the
+per-zone order2 trace plumbing (order2_trace context, pending_trace
+mechanism, mm_order2_kswapd_pgdat_balanced/try_sleep trace events) and
+restore pgdat_balanced() to its pre-commit form using
+count_free_order_pages(). Keep the aggressive kswapd wakeup machinery
+(kswapd_wake_result, first-wake recording) and the balance_pgdat
+order2 iteration counting.
+
+Change-Id: I5b35f6d61f685c40527441b58b801ba1718c763b
+---
+ include/trace/events/vmscan.h | 50 ---------------------------
+ mm/vmscan.c                   | 64 +++++------------------------------
+ 2 files changed, 9 insertions(+), 105 deletions(-)
+
+diff --git a/include/trace/events/vmscan.h b/include/trace/events/vmscan.h
+index 4c3d1fccc417..132104343cba 100644
+--- a/include/trace/events/vmscan.h
++++ b/include/trace/events/vmscan.h
+@@ -217,56 +217,6 @@ TRACE_EVENT(mm_order2_kswapd_pgoutrun,
+ 		__entry->pgoutrun_free)
+ );
+ 
+-TRACE_EVENT(mm_order2_kswapd_pgdat_balanced,
+-
+-	TP_PROTO(u64 seq, int nid, int zid, unsigned long free_order2),
+-
+-	TP_ARGS(seq, nid, zid, free_order2),
+-
+-	TP_STRUCT__entry(
+-		__field(u64, seq)
+-		__field(int, nid)
+-		__field(int, zid)
+-		__field(unsigned long, free_order2)
+-	),
+-
+-	TP_fast_assign(
+-		__entry->seq = seq;
+-		__entry->nid = nid;
+-		__entry->zid = zid;
+-		__entry->free_order2 = free_order2;
+-	),
+-
+-	TP_printk("seq=%llu nid=%d zid=%d free_order2=%lu",
+-		__entry->seq, __entry->nid, __entry->zid,
+-		__entry->free_order2)
+-);
+-
+-TRACE_EVENT(mm_order2_kswapd_try_sleep,
+-
+-	TP_PROTO(u64 seq, int nid, int zid, unsigned long free_order2),
+-
+-	TP_ARGS(seq, nid, zid, free_order2),
+-
+-	TP_STRUCT__entry(
+-		__field(u64, seq)
+-		__field(int, nid)
+-		__field(int, zid)
+-		__field(unsigned long, free_order2)
+-	),
+-
+-	TP_fast_assign(
+-		__entry->seq = seq;
+-		__entry->nid = nid;
+-		__entry->zid = zid;
+-		__entry->free_order2 = free_order2;
+-	),
+-
+-	TP_printk("seq=%llu nid=%d zid=%d free_order2=%lu",
+-		__entry->seq, __entry->nid, __entry->zid,
+-		__entry->free_order2)
+-);
+-
+ TRACE_EVENT(mm_order2_buddy_alloc_cross,
+ 
+ 	TP_PROTO(int nid, int zid, unsigned long pre_free,
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index 9c2866f947b8..d3c2e38a787b 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -229,15 +229,12 @@ struct order2_kswapd_wake_sample {
+ 	u64 try_sleep_epoch;
+ 	u64 first_wake_ns;
+ 	u64 first_wake_epoch;
+-	u64 pending_trace_seq;
+ 	unsigned long first_wake_free;
+ 	int first_wake_zidx;
+-	int pending_trace_zidx;
+ };
+ 
+ static struct order2_kswapd_wake_sample order2_kswapd_wake[MAX_NUMNODES];
+ static atomic64_t order2_kswapd_wake_epoch = ATOMIC64_INIT(0);
+-static atomic64_t order2_kswapd_trace_seq = ATOMIC64_INIT(0);
+ 
+ #define DIRECT_RECLAIM_RING_SIZE	131072
+ 
+@@ -264,11 +261,6 @@ struct direct_reclaim_handle {
+ 	int idx;
+ };
+ 
+-struct order2_kswapd_trace_context {
+-	bool active;
+-	bool emitted;
+-};
+-
+ static struct direct_reclaim_handle
+ direct_reclaim_record_begin(int order, gfp_t gfp_mask, int reclaim_idx,
+ 			    int reason)
+@@ -7255,8 +7247,7 @@ static bool pgdat_watermark_boosted(pg_data_t *pgdat, int highest_zoneidx)
+  * Returns true if there is an eligible zone balanced for the request order
+  * and highest_zoneidx
+  */
+-static bool pgdat_balanced(pg_data_t *pgdat, int order, int highest_zoneidx,
+-			   struct order2_kswapd_trace_context *order2_trace)
++static bool pgdat_balanced(pg_data_t *pgdat, int order, int highest_zoneidx)
+ {
+ 	int i;
+ 	unsigned long mark = -1;
+@@ -7269,7 +7260,6 @@ static bool pgdat_balanced(pg_data_t *pgdat, int order, int highest_zoneidx,
+ 	for_each_managed_zone_pgdat(zone, pgdat, i, highest_zoneidx) {
+ 		enum zone_stat_item item;
+ 		unsigned long free_pages;
+-		unsigned long free_order2;
+ 
+ 		if (sysctl_numa_balancing_mode & NUMA_BALANCING_MEMORY_TIERING)
+ 			mark = promo_wmark_pages(zone);
+@@ -7316,27 +7306,9 @@ static bool pgdat_balanced(pg_data_t *pgdat, int order, int highest_zoneidx,
+ 		 * order-2-equivalent free blocks before kswapd considers the node
+ 		 * balanced. The sysctl defaults to 0, preserving existing behavior.
+ 		 */
+-	if (order == 2 && kswapd_order2_threshold) {
+-			free_order2 = zone_free_order2_equiv(zone);
+-			if (free_order2 < kswapd_order2_threshold)
+-				continue;
+-
+-			if (order2_trace && order2_trace->active &&
+-			    !order2_trace->emitted) {
+-				struct order2_kswapd_wake_sample *sample;
+-				u64 seq;
+-
+-				sample = &order2_kswapd_wake[pgdat->node_id];
+-				if (!READ_ONCE(sample->pending_trace_seq)) {
+-					seq = atomic64_inc_return(&order2_kswapd_trace_seq);
+-					WRITE_ONCE(sample->pending_trace_zidx, zone_idx(zone));
+-					WRITE_ONCE(sample->pending_trace_seq, seq);
+-					trace_mm_order2_kswapd_pgdat_balanced(seq,
+-						pgdat->node_id, zone_idx(zone), free_order2);
+-					order2_trace->emitted = true;
+-				}
+-			}
+-		}
++		if (order == 2 && kswapd_order2_threshold &&
++		    count_free_order_pages(zone, 2) < kswapd_order2_threshold)
++			continue;
+ 
+ 		return true;
+ 	}
+@@ -7392,7 +7364,7 @@ static bool prepare_kswapd_sleep(pg_data_t *pgdat, int order,
+ 	if (atomic_read(&pgdat->kswapd_failures) >= MAX_RECLAIM_RETRIES)
+ 		return true;
+ 
+-	if (pgdat_balanced(pgdat, order, highest_zoneidx, NULL)) {
++	if (pgdat_balanced(pgdat, order, highest_zoneidx)) {
+ 		clear_pgdat_congested(pgdat);
+ 		return true;
+ 	}
+@@ -7494,7 +7466,6 @@ static int balance_pgdat(pg_data_t *pgdat, int order, int highest_zoneidx)
+ 	bool boosted;
+ 	struct zone *zone;
+ 	unsigned int order2_iters = 0;
+-	struct order2_kswapd_trace_context order2_trace = { 0 };
+ 	struct scan_control sc = {
+ 		.gfp_mask = GFP_KERNEL,
+ 		.order = order,
+@@ -7506,7 +7477,7 @@ static int balance_pgdat(pg_data_t *pgdat, int order, int highest_zoneidx)
+ 	__fs_reclaim_acquire(_THIS_IP_);
+ 
+ 	count_vm_event(PAGEOUTRUN);
+-	order2_trace.active = order2_kswapd_account_pgoutrun(pgdat);
++	order2_kswapd_account_pgoutrun(pgdat);
+ 
+ 	/*
+ 	 * Account for the reclaim boost. Note that the zone boost is left in
+@@ -7562,8 +7533,7 @@ static int balance_pgdat(pg_data_t *pgdat, int order, int highest_zoneidx)
+ 		 * on the grounds that the normal reclaim should be enough to
+ 		 * re-evaluate if boosting is required when kswapd next wakes.
+ 		 */
+-		balanced = pgdat_balanced(pgdat, sc.order, highest_zoneidx,
+-					 &order2_trace);
++		balanced = pgdat_balanced(pgdat, sc.order, highest_zoneidx);
+ 		if (!balanced && nr_boost_reclaim) {
+ 			nr_boost_reclaim = 0;
+ 			goto restart;
+@@ -7671,7 +7641,7 @@ static int balance_pgdat(pg_data_t *pgdat, int order, int highest_zoneidx)
+ 	 * more order-2 free blocks.
+ 	 */
+ 	if (sc.order == 2 && kswapd_order2_threshold &&
+-	    !pgdat_balanced(pgdat, 2, highest_zoneidx, &order2_trace))
++	    !pgdat_balanced(pgdat, 2, highest_zoneidx))
+ 		goto restart;
+ 
+ 	if (!sc.nr_reclaimed)
+@@ -7739,28 +7709,12 @@ static enum zone_type kswapd_highest_zoneidx(pg_data_t *pgdat,
+ static void kswapd_try_to_sleep(pg_data_t *pgdat, int alloc_order, int reclaim_order,
+ 				unsigned int highest_zoneidx)
+ {
+-	struct order2_kswapd_wake_sample *sample;
+-	struct zone *zone;
+ 	long remaining = 0;
+-	u64 seq;
+-	int zidx;
+ 	DEFINE_WAIT(wait);
+ 
+ 	if (freezing(current) || kthread_should_stop())
+ 		return;
+ 
+-	sample = &order2_kswapd_wake[pgdat->node_id];
+-	seq = READ_ONCE(sample->pending_trace_seq);
+-	zidx = READ_ONCE(sample->pending_trace_zidx);
+-	if (seq) {
+-		WRITE_ONCE(sample->pending_trace_seq, 0);
+-		if (zidx >= 0 && zidx < MAX_NR_ZONES) {
+-			zone = &pgdat->node_zones[zidx];
+-			if (managed_zone(zone))
+-				trace_mm_order2_kswapd_try_sleep(seq, pgdat->node_id,
+-					zidx, zone_free_order2_equiv(zone));
+-		}
+-	}
+ 	order2_kswapd_mark_try_sleep(pgdat);
+ 	prepare_to_wait(&pgdat->kswapd_wait, &wait, TASK_INTERRUPTIBLE);
+ 
+@@ -7976,7 +7930,7 @@ enum kswapd_wake_result wakeup_kswapd(struct zone *zone, gfp_t gfp_flags,
+ 		return KSWAPD_WAKEUP_MAX_FAILURES;
+ 	}
+ 
+-	if (pgdat_balanced(pgdat, order, highest_zoneidx, NULL) &&
++	if (pgdat_balanced(pgdat, order, highest_zoneidx) &&
+ 	    !pgdat_watermark_boosted(pgdat, highest_zoneidx)) {
+ 		/*
+ 		 * There may be plenty of free memory available, but it's too
+-- 
+2.43.0
+

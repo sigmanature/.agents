@@ -1,0 +1,27 @@
+e54cb638542f mm: add order-0 provenance core
+dc103297b71e mm: wire order-0 provenance into allocator lifecycle
+082896c10b59 mm: tag order-0 allocation sources
+5315e3ef609d drm/virtio: identify order-0 backing shmem folios
+ea9e66f67d91 fs: tag order-0 pipe buffer allocations
+845efaf794b4 binder: tag order-0 buffer allocations
+941d6e947147 mm: classify order-0 COW parent provenance failures
+cc74e4604a0f mm: attribute page-fragment order-0 fallbacks
+a6f894005d79 fs: attribute splice order-0 pages
+d9cb030c411c mm: attribute KSM order-0 replacement pages
+05749c46c3b0 mm: attribute mempool order-0 pages
+1b4a181af7f6 mm: attribute balloon order-0 pages
+c2861688b1b8 mm: preserve order-0 provenance across migration
+1aa40b97bf4e mm: preserve order-0 provenance across folio splits
+227373007f2f mm: attribute swap metadata order-0 pages
+7d08d34c9f63 mm: attribute secretmem order-0 pages
+5016d7c18008 mm: attribute vmalloc order-0 pages
+e7e7be519b5e dma-buf: attribute system heap order-0 pages
+41754eb644d0 mm: count order-0 pages in PCP lists
+cdf41c1cee2d mm: classify zero-page COW parents
+0d1c567041d3 mm: attribute compaction migration pages
+7dde676d4e4e mm: add residual order-0 provenance buckets
+ed1719465afb mm: attribute compaction cleanup order-0 pages
+f07febba44cc erofs: attribute order-0 decompression pages
+bab87b73c09f zram: attribute temporary order-0 pages
+ed05c01e9f31 mm: attribute CMA order-0 pages
+186b00d7cc31 mm: make COW parent root tracing configurable

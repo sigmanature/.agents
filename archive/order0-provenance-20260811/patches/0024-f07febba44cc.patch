@@ -1,0 +1,50 @@
+From f07febba44cc314e9806e75e3cfba719aa472550 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 5 Aug 2026 04:45:35 +0800
+Subject: [PATCH] erofs: attribute order-0 decompression pages
+
+Change-Id: I7bf227e3dc9e1ab6f3ae5db2157d118e1552fb50
+---
+ fs/erofs/zutil.c | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/fs/erofs/zutil.c b/fs/erofs/zutil.c
+index 55ff2ab5128e..eb0fad9ed5b2 100644
+--- a/fs/erofs/zutil.c
++++ b/fs/erofs/zutil.c
+@@ -68,7 +68,7 @@ int z_erofs_gbuf_growsize(unsigned int nrpages)
+ 	struct page **tmp_pages = NULL;
+ 	struct z_erofs_gbuf *gbuf;
+ 	void *ptr, *old_ptr;
+-	int last, i, j;
++	int last, i, j, k;
+ 
+ 	mutex_lock(&gbuf_resize_mutex);
+ 	/* avoid shrinking gbufs, since no idea how many fses rely on */
+@@ -89,6 +89,9 @@ int z_erofs_gbuf_growsize(unsigned int nrpages)
+ 			last = j;
+ 			j = alloc_pages_bulk(GFP_KERNEL, nrpages,
+ 					     tmp_pages);
++			for (k = last; k < j; k++)
++				order0_provenance_record_root(page_folio(tmp_pages[k]),
++						ORDER0_SOURCE_EROFS_DECOMPRESS);
+ 			if (last == j)
+ 				goto out;
+ 		} while (j != nrpages);
+@@ -186,8 +189,12 @@ struct page *__erofs_allocpage(struct page **pagepool, gfp_t gfp, bool tryrsv)
+ 			page = z_erofs_rsvbuf->pages[--z_erofs_rsvbuf->nrpages];
+ 		spin_unlock(&z_erofs_rsvbuf->lock);
+ 	}
+-	if (!page)
++	if (!page) {
+ 		page = alloc_page(gfp);
++		if (page)
++			order0_provenance_record_root(page_folio(page),
++					ORDER0_SOURCE_EROFS_DECOMPRESS);
++	}
+ 	DBG_BUGON(page && page_ref_count(page) != 1);
+ 	return page;
+ }
+-- 
+2.43.0
+
