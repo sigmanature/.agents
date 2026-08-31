@@ -26,7 +26,7 @@ data_sources {
     target_buffer: 0
     surfaceflinger_config {
       mode: MODE_ACTIVE
-      layer_name_filter: "com.ss.android.ugc.aweme"
+      layer_name_filter: "__DOUYIN_PKG__"
     }
   }
 }
