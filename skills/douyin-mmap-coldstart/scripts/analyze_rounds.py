@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Analyze mmap_lock_douyin round artifacts.
 
-Per run (run-id = timestamp):
+Per run (run-id = timestamp, produced by douyin_coldstart.sh):
   ftrace/<RID>.rawlog   -> mmap lock read/write waits (pair start_locking
                            with acquire_returned per pid+mm) + top stacks
-                           + trace_marker cold-start window
   results/<RID>/dstate.tsv -> douyin thread D-state samples
-  results/<RID>/coldstart.txt -> am start -W TotalTime (host side)
+  results/coldstart_*.csv -> am start -W TotalTime/WaitTime + logcat
+                           Displayed (per round row, joined to RID by ts)
 
 Output: results/mmap_lock_waits.csv, results/dstate_stats.csv, results/coldstart.csv
 """
+import bisect
+import csv
 import glob
 import os
 import re
@@ -17,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 import pandas as pd
 
@@ -135,6 +138,46 @@ def load_dstate(path):
                 rows.append({"sample": p[0], "ts": p[1], "tid": p[2],
                              "state": p[3][:1], "wchan": p[4] if len(p) > 4 else ""})
     return rows
+
+
+def load_coldstart_rows():
+    """douyin_coldstart.sh layout: results/coldstart_*.csv, one row per round.
+    Row fields: round,ts,launch_state,total_ms,wait_ms,displayed_ms,...
+    ts = epoch seconds of round completion; RID(YYYYmmdd_HHMMSS) is created
+    at round start -> join by mapping each RID to the first CSV row whose
+    ts >= RID epoch (row is appended when the round finishes).
+    Returns: dict RID -> row (or None for unknown RID)."""
+    by_ts = []
+    for path in sorted(glob.glob(os.path.join(RES, "coldstart_*.csv"))):
+        try:
+            f = open(path, errors="replace")
+        except OSError:
+            continue
+        with f:
+            for r in csv.DictReader(f):
+                try:
+                    by_ts.append((int(float(r["ts"])), r))
+                except (KeyError, ValueError, TypeError):
+                    continue
+    by_ts.sort(key=lambda t: t[0])
+    ts_list = [t for t, _ in by_ts]
+
+    def rid_epoch(rn):
+        try:
+            return int(time.mktime(time.strptime(rn, "%Y%m%d_%H%M%S")))
+        except ValueError:
+            return None
+
+    def get(rn):
+        e = rid_epoch(rn)
+        if e is None:
+            return None
+        i = bisect.bisect_left(ts_list, e)
+        if i < len(by_ts):
+            return by_ts[i][1]
+        return None
+
+    return get
 
 
 def main():
