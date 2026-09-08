@@ -1,0 +1,15 @@
+{
+  "enabled": true,
+  "model": "deepseek/deepseek-v4-flash",
+  "max_code_chars": 20000,
+  "max_context_chars": 6000,
+  "summary_chars": 1400,
+  "dedupe_minutes": 300,
+  "max_tokens": 1600,
+  "skip_suffixes": [
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp",
+    ".so", ".ko", ".o", ".a", ".bin", ".gz", ".zip", ".xz", ".zst",
+    ".apk", ".img", ".boot", ".dtbo", ".vmlinux",
+    ".md", ".txt"
+  ]
+}
