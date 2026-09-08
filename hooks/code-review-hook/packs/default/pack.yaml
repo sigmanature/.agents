@@ -1,0 +1,4 @@
+# default 场景包: 恒真兜底, 引擎恒把它排在最后。
+# 无 detect 字段 = 不参与场景识别, 任何文件都先过 default 规则再叠加场景规则。
+name: default
+order: 999

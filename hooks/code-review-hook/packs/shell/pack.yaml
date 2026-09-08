@@ -1,0 +1,11 @@
+# shell 场景包: bash/zsh 脚本, 或位于 scripts/hooks 目录下的脚本类文件。
+name: shell
+order: 10
+detect:
+  require: any
+  path_glob:
+    - "*.sh"
+    - "*.bash"
+    - "*.zsh"
+    - "**/scripts/**"
+    - "**/hooks/**"

@@ -1,0 +1,22 @@
+# kernel 场景包: 内核/系统编程代码。
+# 识别特征 (require: any = 任一子句命中即命中本包):
+#  - content_regex: 只扫文件前 4096 字符
+#  - path_glob: 相对会话目录的 rel_path 或绝对路径命中即可
+# 包内若放 detect.py, 则优先于声明式 detect (见引擎 evaluate_detect)。
+name: kernel
+order: 10
+detect:
+  require: any
+  content_regex:
+    - "#include *<linux/"
+    - "EXPORT_SYMBOL"
+    - "MODULE_LICENSE"
+    - "struct file_operations"
+    - "#include *<asm/"
+  path_glob:
+    - "**/fs/**"
+    - "**/mm/**"
+    - "**/include/linux/**"
+    - "**/block/**"
+    - "**/drivers/**"
+    - "**/kernel/**"
