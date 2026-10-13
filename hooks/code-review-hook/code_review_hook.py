@@ -30,6 +30,7 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -46,6 +47,7 @@ REVIEWS_DIR = BASE_DIR / "reviews"
 LOG_PATH = BASE_DIR / "review_hook.log"
 SEEN_PATH = BASE_DIR / "seen.json"
 CONFIG_PATH = BASE_DIR / "config.json"
+STATE_DIR = BASE_DIR / "commit_state"  # commit-polish 在 before 钩子里写入 pre-commit HEAD
 CONTENT_SCAN_CHARS = 4096  # content_regex 只扫文件前 N 字符
 
 DEFAULT_CONFIG = {
@@ -56,6 +58,8 @@ DEFAULT_CONFIG = {
     "summary_chars": 1400,
     "dedupe_minutes": 300,
     "max_tokens": 1600,
+    "commit_review_enabled": True,
+    "disabled_packs": [],
     "skip_suffixes": [
         ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp",
         ".so", ".ko", ".o", ".a", ".bin", ".gz", ".zip", ".xz", ".zst",
@@ -161,6 +165,9 @@ def iter_packs() -> list[dict]:
         rule_path = pack_dir / "rules.md"
         if not meta or not rule_path.is_file():
             log(f"pack skip: {pack_dir.name} (pack.yaml/rules.md 缺失)")
+            continue
+        if meta.get("enabled") is False:
+            log(f"pack disabled: {pack_dir.name}")
             continue
         try:
             rule_text = rule_path.read_text(encoding="utf-8", errors="replace")
@@ -349,6 +356,130 @@ def build_rule_text(hits: list[dict], default_pack: dict | None) -> tuple[str, l
     return "\n\n".join(rule_parts), names, [n for n in names if n != "default"]
 
 
+# ------------------------------------------------------- 提交信息审核 (bash 通道)
+
+def run_git(directory: str, *args: str) -> str:
+    try:
+        res = subprocess.run(["git", "-C", directory or ".", *args],
+                             capture_output=True, text=True, timeout=10)
+        return res.stdout.strip() if res.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def dedupe_ok(cfg: dict, key: str) -> bool:
+    """True = key 是新的(并记录); False = 近期已审核过。"""
+    try:
+        seen = json.loads(SEEN_PATH.read_text())
+    except (OSError, json.JSONDecodeError):
+        seen = {}
+    ago = time.time() - int(cfg["dedupe_minutes"]) * 60
+    if seen.get(key, 0) > ago:
+        return False
+    seen = {k: v for k, v in seen.items() if v > ago}
+    seen[key] = time.time()
+    try:
+        SEEN_PATH.write_text(json.dumps(seen, indent=1))
+    except OSError:
+        pass
+    return True
+
+
+def build_commit_prompt(message: str, stat_text: str,
+                        dict_text: tuple[str, str, str], rule_text: str) -> str:
+    return (
+        "你是一位资深内核/系统开发者, 正在审核一条 git 提交信息。\n\n"
+        "【用户本次需求】\n" + (dict_text[0] or "(无法获取)")
+        + "\n\n【AI 最近的执行思路】\n" + (dict_text[1] or "(无法获取)")
+        + "\n\n【提交信息】\n" + message
+        + "\n\n【改动统计】\n" + (stat_text or "(无)")
+        + "\n\n【审核规则】\n" + rule_text
+        + "\n\n请输出：\n"
+        "1. 对照【审核规则】逐条核对，指出必须改的点（引用原文）。\n"
+        "2. 指出信息与改动不符、遗漏 WHY、trailer 被破坏等隐藏坑。\n"
+        "3. 结论：结论A 可直接使用 / 结论B 建议修改（列必须改点）/ 结论C 不建议。\n"
+        "使用中文 Markdown，精炼，控制在 500 字内。"
+    )
+
+
+def handle_bash_commit(req: dict, cfg: dict) -> int:
+    if not cfg.get("commit_review_enabled", True):
+        return 0
+    args = (req.get("input") or {}).get("args") or {}
+    cmd = str(args.get("command") or "")
+    if not re.search(r"\bgit\b[^|;&]*\bcommit\b", cmd):
+        return 0
+
+    ctx = req.get("context") or {}
+    call_id = str(ctx.get("callID") or "")
+    state_path = STATE_DIR / f"{call_id}.json"
+    try:
+        state = json.loads(state_path.read_text())
+    except (OSError, json.JSONDecodeError):
+        log(f"commit review: no state for callID={call_id!r}")
+        return 0
+    try:
+        state_path.unlink()
+    except OSError:
+        pass
+
+    directory = str(state.get("dir") or "")
+    before = str(state.get("head") or "")
+    after = run_git(directory, "rev-parse", "HEAD")
+    if not after or after == before:
+        log("commit review: HEAD unchanged, skip")
+        return 0
+    if not dedupe_ok(cfg, f"commit:{after}"):
+        log(f"skip duplicate commit {after[:12]}")
+        return 0
+
+    packs = iter_packs()
+    disabled = set(cfg.get("disabled_packs") or [])
+    commit_pack = next((p for p in packs if p["name"] == "commitmsg"), None)
+    if commit_pack is None or commit_pack["name"] in disabled:
+        log("commit review: commitmsg pack missing/disabled")
+        return 0
+    default_pack = next((p for p in packs if p["name"] == "default"), None)
+    if default_pack and default_pack["name"] in disabled:
+        default_pack = None
+    rule_text, all_names, _ = build_rule_text([commit_pack], default_pack)
+
+    message = run_git(directory, "log", "-1", "--format=%B")
+    if not message.strip():
+        return 0
+    stat_text = run_git(directory, "show", "--stat", "--format=", "-1")[:2000]
+
+    session_id = str(ctx.get("sessionID") or "")
+    dict_text = fetch_session_context(session_id, int(cfg["max_context_chars"]))
+    prompt = build_commit_prompt(message, stat_text, dict_text, rule_text)
+    log(f"review commit {after[:12]} rules={all_names} session={session_id}")
+
+    try:
+        review = call_model(cfg, prompt)
+    except Exception as exc:
+        log(f"commit review model failed: {exc}")
+        return 0
+    if not review.strip():
+        return 0
+
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    record = [f"# 提交信息审核 {stamp}", "",
+              f"- 提交: `{after}`", f"- 会话: `{session_id}`",
+              f"- 规则: {', '.join(all_names) if all_names else 'default'}",
+              f"- 模型: {cfg['model']}", "", review, ""]
+    try:
+        REVIEWS_DIR.mkdir(parents=True, exist_ok=True)
+        (REVIEWS_DIR / f"{stamp}-commit-{after[:12]}.md").write_text(
+            "\n".join(record), encoding="utf-8")
+    except OSError as exc:
+        log(f"save commit review failed: {exc}")
+
+    summary = review[: int(cfg["summary_chars"])].rstrip()
+    print(json.dumps({"output": "【提交信息审核(deepseek-v4-flash)】\n" + summary},
+                     ensure_ascii=False))
+    return 0
+
+
 def main() -> int:
     try:
         raw = sys.stdin.read()
@@ -361,6 +492,8 @@ def main() -> int:
         return 0
 
     tool = req.get("tool") or ""
+    if tool == "bash":
+        return handle_bash_commit(req, cfg)
     if tool not in ("write", "edit"):
         return 0
     args = (req.get("input") or {}).get("args") or {}
@@ -388,26 +521,19 @@ def main() -> int:
         code += f"\n...(文件总长 {len(full_code)} 字符, 超出部分省略)"
 
     digest = hashlib.sha1(f"{file_path}\0{full_code}".encode()).hexdigest()[:16]
-    try:
-        seen = json.loads(SEEN_PATH.read_text())
-    except (OSError, json.JSONDecodeError):
-        seen = {}
-    ago = time.time() - int(cfg["dedupe_minutes"]) * 60
-    if seen.get(digest, 0) > ago:
+    if not dedupe_ok(cfg, digest):
         log(f"skip duplicate {file_path} {digest}")
         return 0
-    seen = {k: v for k, v in seen.items() if v > ago}
-    seen[digest] = time.time()
-    try:
-        SEEN_PATH.write_text(json.dumps(seen, indent=1))
-    except OSError:
-        pass
 
     session_id = (req.get("context") or {}).get("sessionID") or ""
     dict_text = fetch_session_context(session_id, int(cfg["max_context_chars"]))
 
     rel = compute_rel_path(path, dict_text[2] or None)
     hits, default_pack = select_packs(path, rel, full_code)
+    disabled = set(cfg.get("disabled_packs") or [])
+    hits = [p for p in hits if p["name"] not in disabled]
+    if default_pack and default_pack["name"] in disabled:
+        default_pack = None
     rule_text, all_names, scene_names = build_rule_text(hits, default_pack)
     if not rule_text:
         log(f"no packs available, skip review {file_path}")

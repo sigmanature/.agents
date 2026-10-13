@@ -1,0 +1,4 @@
+# commitmsg 场景包: git 提交信息审核单元。
+# 无 detect = 不参与文件场景识别; 引擎在 bash 执行 git commit 后显式加载本包。
+name: commitmsg
+order: 5
