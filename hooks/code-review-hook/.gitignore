@@ -3,3 +3,4 @@ review_hook.log
 seen.json
 reviews/
 __pycache__/
+commit_state/

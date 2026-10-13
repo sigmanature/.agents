@@ -6,6 +6,9 @@
   "summary_chars": 1400,
   "dedupe_minutes": 300,
   "max_tokens": 1600,
+  "commit_review_enabled": true,
+  "disabled_packs": [],
+  "_help": "enabled: 总开关; commit_review_enabled: 是否审核 git commit 的提交信息; disabled_packs: 按单元名禁用 review 单元(kernel/shell/commitmsg/default); hot-hooks.json 里 code-review-* 条目的 enabled 控制 write/edit/bash 各通道是否调用本引擎",
   "skip_suffixes": [
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp",
     ".so", ".ko", ".o", ".a", ".bin", ".gz", ".zip", ".xz", ".zst",
