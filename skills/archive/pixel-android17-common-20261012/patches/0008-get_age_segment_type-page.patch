@@ -1,0 +1,31 @@
+From 3836b0bbfead540fdb40168a3e227b60f854a361 Mon Sep 17 00:00:00 2001
+From: Nanzhe <zhaonanzhe@xiaomi.com>
+Date: Mon, 30 Mar 2026 17:17:01 +0800
+Subject: [PATCH 08/23] =?UTF-8?q?=E5=B0=86get=5Fage=5Fsegment=5Ftype?=
+ =?UTF-8?q?=E7=BB=99=E5=8A=A0=E5=85=A5=E5=88=B0=E4=BD=BF=E7=94=A8=E7=9C=9F?=
+ =?UTF-8?q?=E6=AD=A3page=E7=BA=A7=E5=88=AB=E5=81=8F=E7=A7=BB=E9=87=8F?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Change-Id: Ia96ac098cf0bf680cb20e686aacf75b7b6ae4257
+---
+ fs/f2fs/segment.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/fs/f2fs/segment.c b/fs/f2fs/segment.c
+index 985a209bc52c..9025a5f27256 100644
+--- a/fs/f2fs/segment.c
++++ b/fs/f2fs/segment.c
+@@ -3700,7 +3700,7 @@ static int __get_segment_type_6(struct f2fs_io_info *fio)
+ 		if (file_is_cold(inode) || f2fs_need_compress_data(inode))
+ 			return CURSEG_COLD_DATA;
+ 
+-		type = __get_age_segment_type(inode, fio->folio->index);
++		type = __get_age_segment_type(inode, fio->folio->index + fio->idx);
+ 		if (type != NO_CHECK_TYPE)
+ 			return type;
+ 
+-- 
+2.43.0
+

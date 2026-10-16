@@ -1,0 +1,169 @@
+From e38f723addb834fe681c04d981d0c4c19e7120ce Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Thu, 8 Oct 2026 19:40:54 +0800
+Subject: [PATCH 05/23] =?UTF-8?q?mm/readahead:=20=E6=B8=85=20=5F=5FGFP=5FD?=
+ =?UTF-8?q?IRECT=5FRECLAIM=20+=20readahead=5Fupstream=20=E9=97=A8=E6=8E=A7?=
+ =?UTF-8?q?=20+=20EEXIST/retry-min=EF=BC=88=E7=A7=BB=E6=A4=8D=E5=88=B0=207?=
+ =?UTF-8?q?.1=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- 新增 core_param readahead_upstream（默认 0 = 本地 fail-fast/EEXIST 行为）
+- page_cache_ra_order(): !readahead_upstream 且 order > min_order 时清除
+  __GFP_DIRECT_RECLAIM（保留 __GFP_KSWAPD_RECLAIM，维持唤醒 kswapd）
+- EEXIST 冲突处理：drain batch 后从冲突处继续（readahead_upstream=1 时退回
+  上游行为直接 break）
+- 大 folio 失败后按 mapping min_order 重试一次（原 gfp，带 direct reclaim）；
+  上游行为在 readahead_upstream=1 时不重试
+- __filemap_get_folio(): 高阶分配同样清除 __GFP_DIRECT_RECLAIM（不设开关）
+- 新增 vmstat: readahead_add_eexist / readahead_retry_min / readahead_retry_min_fail
+
+ported from common_my_dec worktree (HEAD f1ff0167039d；源行 '&= GFP_DIRECT_RECLAIM'
+为笔误，按语义修正为 ~__GFP_DIRECT_RECLAIM)。readahead_min_order 与 fs 侧
+order 策略不在本次范围。
+
+Change-Id: Ic795c1cece9dd1f53adf13feffa44ca9e55b790d
+---
+ include/linux/vm_event_item.h |  4 +++
+ mm/filemap.c                  |  4 ++-
+ mm/readahead.c                | 62 +++++++++++++++++++++++++++++++++--
+ mm/vmstat.c                   |  4 +++
+ 4 files changed, 70 insertions(+), 4 deletions(-)
+
+diff --git a/include/linux/vm_event_item.h b/include/linux/vm_event_item.h
+index 03fe95f5a020..7b8b02e5a472 100644
+--- a/include/linux/vm_event_item.h
++++ b/include/linux/vm_event_item.h
+@@ -175,6 +175,10 @@ enum vm_event_item { PGPGIN, PGPGOUT, PSWPIN, PSWPOUT,
+ 		KSTACK_REST,
+ #endif
+ #endif /* CONFIG_DEBUG_STACK_USAGE */
++		/* page_cache_ra_order() collision/retry accounting. */
++		READAHEAD_ADD_EEXIST,
++		READAHEAD_RETRY_MIN,
++		READAHEAD_RETRY_MIN_FAIL,
+ 		NR_VM_EVENT_ITEMS
+ };
+ 
+diff --git a/mm/filemap.c b/mm/filemap.c
+index 179f2886f8c0..cae42b52f403 100644
+--- a/mm/filemap.c
++++ b/mm/filemap.c
+@@ -2007,8 +2007,10 @@ struct folio *__filemap_get_folio_mpol(struct address_space *mapping,
+ 			gfp_t alloc_gfp = gfp;
+ 
+ 			err = -ENOMEM;
+-			if (order > min_order)
++			if (order > min_order) {
+ 				alloc_gfp |= __GFP_NORETRY | __GFP_NOWARN;
++				alloc_gfp &= ~__GFP_DIRECT_RECLAIM;
++			}
+ 			folio = filemap_alloc_folio(alloc_gfp, order, policy);
+ 			if (!folio)
+ 				continue;
+diff --git a/mm/readahead.c b/mm/readahead.c
+index 7b05082c89ea..93682a5f4c9d 100644
+--- a/mm/readahead.c
++++ b/mm/readahead.c
+@@ -134,6 +134,16 @@
+ 
+ #include "internal.h"
+ 
++/*
++ * When set via kernel cmdline (readahead_upstream=1), readahead follows the
++ * upstream behaviour for large folios: large readahead orders are NOT forced
++ * to fail fast (no __GFP_DIRECT_RECLAIM stripping), and page_cache_ra_order()
++ * stops on EEXIST/ENOMEM instead of the local collision/retry-min handling.
++ */
++unsigned int readahead_upstream = 0;
++EXPORT_SYMBOL(readahead_upstream);
++core_param(readahead_upstream, readahead_upstream, uint, 0644);
++
+ /*
+  * Initialise a struct file's readahead state.  Assumes that the caller has
+  * memset *ra to zero.
+@@ -505,6 +515,7 @@ void page_cache_ra_order(struct readahead_control *ractl,
+ 
+ 	while (index <= limit) {
+ 		unsigned int order = new_order;
++		gfp_t alloc_gfp = gfp;
+ 
+ 		/* Align with smaller pages if needed */
+ 		if (index & ((1UL << order) - 1))
+@@ -512,9 +523,54 @@ void page_cache_ra_order(struct readahead_control *ractl,
+ 		/* Don't allocate pages past EOF */
+ 		while (order > min_order && index + (1UL << order) - 1 > limit)
+ 			order--;
+-		err = ra_alloc_folio(ractl, index, mark, order, gfp);
+-		if (err)
+-			break;
++		if (!readahead_upstream && order > min_order)
++			alloc_gfp &= ~__GFP_DIRECT_RECLAIM;
++		err = ra_alloc_folio(ractl, index, mark, order, alloc_gfp);
++		if (err == -EEXIST) {
++			/*
++			 * Upstream simply stops here; keep that for the
++			 * upstream baseline (see readahead_upstream).
++			 */
++			if (readahead_upstream)
++				break;
++			/*
++			 * Somebody already cached (part of) this range.  We
++			 * must not simply advance the index here: the batch
++			 * consumer re-derives the folios from the range
++			 * [_index, _index + _nr_pages - 1], so leaving a hole
++			 * inside that range would hand foreign/unlocked
++			 * folios to the filesystem.  Drain the batch first
++			 * (read_pages() advances _index to this index and
++			 * zeroes _nr_pages), then start a fresh batch past
++			 * the collision.
++			 */
++			count_vm_event(READAHEAD_ADD_EEXIST);
++			read_pages(ractl);
++			index += 1UL << min_order;
++			ractl->_index = index;
++			continue;
++		}
++		if (err) {
++			/* Upstream does not retry; just stop. */
++			if (readahead_upstream)
++				break;
++			/*
++			 * Large folio unavailable (or the memcg charge
++			 * failed).  Retry once at the mapping minimum order
++			 * with the unmodified readahead gfp - i.e. direct
++			 * reclaim + __GFP_NORETRY, exactly like the original
++			 * minimum-order allocation did.  On success the folio
++			 * extends the current batch contiguously, so the
++			 * batch invariant holds.
++			 */
++			count_vm_event(READAHEAD_RETRY_MIN);
++			order = min_order;
++			err = ra_alloc_folio(ractl, index, mark, order, gfp);
++			if (err) {
++				count_vm_event(READAHEAD_RETRY_MIN_FAIL);
++				break;	/* fall back to do_page_cache_ra() */
++			}
++		}
+ 		index += 1UL << order;
+ 	}
+ 
+diff --git a/mm/vmstat.c b/mm/vmstat.c
+index 63778a488332..23845772c860 100644
+--- a/mm/vmstat.c
++++ b/mm/vmstat.c
+@@ -1489,6 +1489,10 @@ const char * const vmstat_text[] = {
+ 	[I(KSTACK_REST)]			= "kstack_rest",
+ #endif
+ #endif
++	/* page_cache_ra_order() collision/retry accounting. */
++	[I(READAHEAD_ADD_EEXIST)]		= "readahead_add_eexist",
++	[I(READAHEAD_RETRY_MIN)]		= "readahead_retry_min",
++	[I(READAHEAD_RETRY_MIN_FAIL)]		= "readahead_retry_min_fail",
+ #undef I
+ #endif /* CONFIG_VM_EVENT_COUNTERS */
+ };
+-- 
+2.43.0
+

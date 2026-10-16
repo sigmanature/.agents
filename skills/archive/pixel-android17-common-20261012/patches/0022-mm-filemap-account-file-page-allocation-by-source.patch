@@ -1,0 +1,295 @@
+From 344bf05daad0e06a99be159ca24e32eeae40b5b7 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 14 Oct 2026 20:43:05 +0800
+Subject: [PATCH 22/23] mm/filemap: account file page allocation by source
+
+Add enum file_alloc_src and file_alloc_account() to track file page
+allocations in vmstat.
+
+Categorize allocation sources into 16 new vmstat counters covering
+order-0 and order-2 pages. Mark allocation calls in filemap, readahead,
+and page cache read paths with their respective sources.
+
+Ported from C-group worktree and adapted for the 3-argument
+filemap_alloc_folio() interface.
+
+Change-Id: I0ad2ecc9db39eb20eea0289dd7e8b5f7518c740d
+---
+ include/linux/pagemap.h       | 45 ++++++++++++++++++++++--
+ include/linux/vm_event_item.h | 17 +++++++++
+ mm/filemap.c                  | 66 +++++++++++++++++++++++++++++++++--
+ mm/readahead.c                | 17 +++++----
+ mm/vmstat.c                   | 16 +++++++++
+ 5 files changed, 150 insertions(+), 11 deletions(-)
+
+diff --git a/include/linux/pagemap.h b/include/linux/pagemap.h
+index 31a848485ad9..64bb208caffa 100644
+--- a/include/linux/pagemap.h
++++ b/include/linux/pagemap.h
+@@ -661,8 +661,49 @@ static inline struct folio *filemap_alloc_folio_noprof(gfp_t gfp, unsigned int o
+ }
+ #endif
+ 
+-#define filemap_alloc_folio(...)				\
+-	alloc_hooks(filemap_alloc_folio_noprof(__VA_ARGS__))
++/*
++ * Source attribution for file (page cache) folio allocations.  Every folio
++ * that goes through filemap_alloc_folio() is charged to exactly one bucket,
++ * broken down by order0/order2 in /proc/vmstat.  This lets us answer e.g.
++ * "what fraction of order0 file pages come from unbounded readahead?".
++ *
++ * FILE_ALLOC_SRC_OTHER is the default for callers that do not pass an
++ * explicit source (e.g. filesystem-internal allocations).
++ */
++enum file_alloc_src {
++	FILE_ALLOC_SRC_OTHER = 0,
++	FILE_ALLOC_SRC_RA_UNBOUNDED,
++	FILE_ALLOC_SRC_RA_ORDER,
++	FILE_ALLOC_SRC_RA_EXPAND,
++	FILE_ALLOC_SRC_READ,
++	FILE_ALLOC_SRC_READ_CACHE,
++	FILE_ALLOC_SRC_WRITE,
++	FILE_ALLOC_SRC_GETFOLIO,
++	FILE_ALLOC_SRC_NR,
++};
++
++void file_alloc_account(unsigned int order, enum file_alloc_src src);
++
++#define __filemap_alloc_folio_raw(gfp, order, policy)		\
++	alloc_hooks(filemap_alloc_folio_noprof(gfp, order, policy))
++
++/* Charge the allocation to FILE_ALLOC_SRC_OTHER (default source). */
++#define filemap_alloc_folio(gfp, order, policy)			\
++({								\
++	struct folio *__faf = __filemap_alloc_folio_raw(gfp, order, policy); \
++	if (__faf)						\
++		file_alloc_account(order, FILE_ALLOC_SRC_OTHER); \
++	__faf;							\
++})
++
++/* Charge the allocation to an explicit source bucket. */
++#define filemap_alloc_folio_src(gfp, order, policy, src)	\
++({								\
++	struct folio *__faf = __filemap_alloc_folio_raw(gfp, order, policy); \
++	if (__faf)						\
++		file_alloc_account(order, src);			\
++	__faf;							\
++})
+ 
+ static inline struct page *__page_cache_alloc(gfp_t gfp)
+ {
+diff --git a/include/linux/vm_event_item.h b/include/linux/vm_event_item.h
+index 7ab6d49c247d..baa8209b8772 100644
+--- a/include/linux/vm_event_item.h
++++ b/include/linux/vm_event_item.h
+@@ -183,6 +183,23 @@ enum vm_event_item { PGPGIN, PGPGOUT, PSWPIN, PSWPOUT,
+ 		READAHEAD_ADD_EEXIST,
+ 		READAHEAD_RETRY_MIN,
+ 		READAHEAD_RETRY_MIN_FAIL,
++		/* Per-source breakdown of file (page cache) folio allocations. */
++		FILE_ALLOC_ORDER0_RA_UNBOUNDED,
++		FILE_ALLOC_ORDER2_RA_UNBOUNDED,
++		FILE_ALLOC_ORDER0_RA_ORDER,
++		FILE_ALLOC_ORDER2_RA_ORDER,
++		FILE_ALLOC_ORDER0_RA_EXPAND,
++		FILE_ALLOC_ORDER2_RA_EXPAND,
++		FILE_ALLOC_ORDER0_READ,
++		FILE_ALLOC_ORDER2_READ,
++		FILE_ALLOC_ORDER0_READ_CACHE,
++		FILE_ALLOC_ORDER2_READ_CACHE,
++		FILE_ALLOC_ORDER0_WRITE,
++		FILE_ALLOC_ORDER2_WRITE,
++		FILE_ALLOC_ORDER0_GETFOLIO,
++		FILE_ALLOC_ORDER2_GETFOLIO,
++		FILE_ALLOC_ORDER0_OTHER,
++		FILE_ALLOC_ORDER2_OTHER,
+ 		NR_VM_EVENT_ITEMS
+ };
+ 
+diff --git a/mm/filemap.c b/mm/filemap.c
+index cae42b52f403..59ae62a433bf 100644
+--- a/mm/filemap.c
++++ b/mm/filemap.c
+@@ -1016,6 +1016,61 @@ struct folio *filemap_alloc_folio_noprof(gfp_t gfp, unsigned int order,
+ EXPORT_SYMBOL(filemap_alloc_folio_noprof);
+ #endif
+ 
++/*
++ * Charge a file (page cache) folio allocation to its source bucket, broken
++ * down by order0/order2 in /proc/vmstat.  See enum file_alloc_src in
++ * pagemap.h for the buckets.
++ */
++void file_alloc_account(unsigned int order, enum file_alloc_src src)
++{
++	enum vm_event_item ev;
++
++	if (order == 0) {
++		switch (src) {
++		case FILE_ALLOC_SRC_RA_UNBOUNDED:
++			ev = FILE_ALLOC_ORDER0_RA_UNBOUNDED; break;
++		case FILE_ALLOC_SRC_RA_ORDER:
++			ev = FILE_ALLOC_ORDER0_RA_ORDER; break;
++		case FILE_ALLOC_SRC_RA_EXPAND:
++			ev = FILE_ALLOC_ORDER0_RA_EXPAND; break;
++		case FILE_ALLOC_SRC_READ:
++			ev = FILE_ALLOC_ORDER0_READ; break;
++		case FILE_ALLOC_SRC_READ_CACHE:
++			ev = FILE_ALLOC_ORDER0_READ_CACHE; break;
++		case FILE_ALLOC_SRC_WRITE:
++			ev = FILE_ALLOC_ORDER0_WRITE; break;
++		case FILE_ALLOC_SRC_GETFOLIO:
++			ev = FILE_ALLOC_ORDER0_GETFOLIO; break;
++		default:
++			ev = FILE_ALLOC_ORDER0_OTHER; break;
++		}
++	} else if (order == 2) {
++		switch (src) {
++		case FILE_ALLOC_SRC_RA_UNBOUNDED:
++			ev = FILE_ALLOC_ORDER2_RA_UNBOUNDED; break;
++		case FILE_ALLOC_SRC_RA_ORDER:
++			ev = FILE_ALLOC_ORDER2_RA_ORDER; break;
++		case FILE_ALLOC_SRC_RA_EXPAND:
++			ev = FILE_ALLOC_ORDER2_RA_EXPAND; break;
++		case FILE_ALLOC_SRC_READ:
++			ev = FILE_ALLOC_ORDER2_READ; break;
++		case FILE_ALLOC_SRC_READ_CACHE:
++			ev = FILE_ALLOC_ORDER2_READ_CACHE; break;
++		case FILE_ALLOC_SRC_WRITE:
++			ev = FILE_ALLOC_ORDER2_WRITE; break;
++		case FILE_ALLOC_SRC_GETFOLIO:
++			ev = FILE_ALLOC_ORDER2_GETFOLIO; break;
++		default:
++			ev = FILE_ALLOC_ORDER2_OTHER; break;
++		}
++	} else {
++		return;
++	}
++
++	count_vm_event(ev);
++}
++EXPORT_SYMBOL_GPL(file_alloc_account);
++
+ /*
+  * filemap_invalidate_lock_two - lock invalidate_lock for two mappings
+  *
+@@ -2011,7 +2066,10 @@ struct folio *__filemap_get_folio_mpol(struct address_space *mapping,
+ 				alloc_gfp |= __GFP_NORETRY | __GFP_NOWARN;
+ 				alloc_gfp &= ~__GFP_DIRECT_RECLAIM;
+ 			}
+-			folio = filemap_alloc_folio(alloc_gfp, order, policy);
++			folio = filemap_alloc_folio_src(alloc_gfp, order, policy,
++					(fgp_flags & FGP_WRITE) ?
++					FILE_ALLOC_SRC_WRITE :
++					FILE_ALLOC_SRC_GETFOLIO);
+ 			if (!folio)
+ 				continue;
+ 
+@@ -2622,7 +2680,8 @@ static int filemap_create_folio(struct kiocb *iocb, struct folio_batch *fbatch)
+ 	if (iocb->ki_flags & (IOCB_NOWAIT | IOCB_WAITQ))
+ 		return -EAGAIN;
+ 
+-	folio = filemap_alloc_folio(mapping_gfp_mask(mapping), min_order, NULL);
++	folio = filemap_alloc_folio_src(mapping_gfp_mask(mapping), min_order, NULL,
++					 FILE_ALLOC_SRC_READ);
+ 	if (!folio)
+ 		return -ENOMEM;
+ 	if (iocb->ki_flags & IOCB_DONTCACHE)
+@@ -4080,7 +4139,8 @@ static struct folio *do_read_cache_folio(struct address_space *mapping,
+ repeat:
+ 	folio = filemap_get_folio(mapping, index);
+ 	if (IS_ERR(folio)) {
+-		folio = filemap_alloc_folio(gfp, mapping_min_folio_order(mapping), NULL);
++		folio = filemap_alloc_folio_src(gfp, mapping_min_folio_order(mapping),
++						NULL, FILE_ALLOC_SRC_READ_CACHE);
+ 		if (!folio)
+ 			return ERR_PTR(-ENOMEM);
+ 		index = mapping_align_index(mapping, index);
+diff --git a/mm/readahead.c b/mm/readahead.c
+index 2bd4228a1a0e..c1c5fbe10395 100644
+--- a/mm/readahead.c
++++ b/mm/readahead.c
+@@ -204,11 +204,12 @@ static void read_pages(struct readahead_control *rac)
+ }
+ 
+ static struct folio *ractl_alloc_folio(struct readahead_control *ractl,
+-				       gfp_t gfp_mask, unsigned int order)
++				       gfp_t gfp_mask, unsigned int order,
++				       enum file_alloc_src src)
+ {
+ 	struct folio *folio;
+ 
+-	folio = filemap_alloc_folio(gfp_mask, order, NULL);
++	folio = filemap_alloc_folio_src(gfp_mask, order, NULL, src);
+ 	if (folio && ractl->dropbehind)
+ 		__folio_set_dropbehind(folio);
+ 
+@@ -297,7 +298,8 @@ void page_cache_ra_unbounded(struct readahead_control *ractl,
+ 		}
+ 
+ 		folio = ractl_alloc_folio(ractl, gfp_mask,
+-					mapping_min_folio_order(mapping));
++					mapping_min_folio_order(mapping),
++					FILE_ALLOC_SRC_RA_UNBOUNDED);
+ 		if (!folio)
+ 			break;
+ 
+@@ -468,7 +470,8 @@ static inline int ra_alloc_folio(struct readahead_control *ractl, pgoff_t index,
+ 		pgoff_t mark, unsigned int order, gfp_t gfp)
+ {
+ 	int err;
+-	struct folio *folio = ractl_alloc_folio(ractl, gfp, order);
++	struct folio *folio = ractl_alloc_folio(ractl, gfp, order,
++						FILE_ALLOC_SRC_RA_ORDER);
+ 
+ 	if (!folio)
+ 		return -ENOMEM;
+@@ -857,7 +860,8 @@ void readahead_expand(struct readahead_control *ractl,
+ 		if (folio && !xa_is_value(folio))
+ 			return; /* Folio apparently present */
+ 
+-		folio = ractl_alloc_folio(ractl, gfp_mask, min_order);
++		folio = ractl_alloc_folio(ractl, gfp_mask, min_order,
++					  FILE_ALLOC_SRC_RA_EXPAND);
+ 		if (!folio)
+ 			return;
+ 
+@@ -886,7 +890,8 @@ void readahead_expand(struct readahead_control *ractl,
+ 		if (folio && !xa_is_value(folio))
+ 			return; /* Folio apparently present */
+ 
+-		folio = ractl_alloc_folio(ractl, gfp_mask, min_order);
++		folio = ractl_alloc_folio(ractl, gfp_mask, min_order,
++					  FILE_ALLOC_SRC_RA_EXPAND);
+ 		if (!folio)
+ 			return;
+ 
+diff --git a/mm/vmstat.c b/mm/vmstat.c
+index 0e8407ed58e0..c1debec678aa 100644
+--- a/mm/vmstat.c
++++ b/mm/vmstat.c
+@@ -1537,6 +1537,22 @@ const char * const vmstat_text[] = {
+ 	[I(READAHEAD_ADD_EEXIST)]		= "readahead_add_eexist",
+ 	[I(READAHEAD_RETRY_MIN)]		= "readahead_retry_min",
+ 	[I(READAHEAD_RETRY_MIN_FAIL)]		= "readahead_retry_min_fail",
++	[I(FILE_ALLOC_ORDER0_RA_UNBOUNDED)]	= "file_alloc_order0_ra_unbounded",
++	[I(FILE_ALLOC_ORDER2_RA_UNBOUNDED)]	= "file_alloc_order2_ra_unbounded",
++	[I(FILE_ALLOC_ORDER0_RA_ORDER)]		= "file_alloc_order0_ra_order",
++	[I(FILE_ALLOC_ORDER2_RA_ORDER)]		= "file_alloc_order2_ra_order",
++	[I(FILE_ALLOC_ORDER0_RA_EXPAND)]	= "file_alloc_order0_ra_expand",
++	[I(FILE_ALLOC_ORDER2_RA_EXPAND)]	= "file_alloc_order2_ra_expand",
++	[I(FILE_ALLOC_ORDER0_READ)]		= "file_alloc_order0_read",
++	[I(FILE_ALLOC_ORDER2_READ)]		= "file_alloc_order2_read",
++	[I(FILE_ALLOC_ORDER0_READ_CACHE)]	= "file_alloc_order0_read_cache",
++	[I(FILE_ALLOC_ORDER2_READ_CACHE)]	= "file_alloc_order2_read_cache",
++	[I(FILE_ALLOC_ORDER0_WRITE)]		= "file_alloc_order0_write",
++	[I(FILE_ALLOC_ORDER2_WRITE)]		= "file_alloc_order2_write",
++	[I(FILE_ALLOC_ORDER0_GETFOLIO)]		= "file_alloc_order0_getfolio",
++	[I(FILE_ALLOC_ORDER2_GETFOLIO)]		= "file_alloc_order2_getfolio",
++	[I(FILE_ALLOC_ORDER0_OTHER)]		= "file_alloc_order0_other",
++	[I(FILE_ALLOC_ORDER2_OTHER)]		= "file_alloc_order2_other",
+ 	[I(ALLOC_STALL_WMARK)]		= "alloc_stall_wmark",
+ 	[I(ALLOC_STALL_FRAGMENT)]	= "alloc_stall_fragment",
+ 	[I(KCOMPACTD_TIMEOUT_WAKE)]		= "kcompactd_timeout_wake",
+-- 
+2.43.0
+

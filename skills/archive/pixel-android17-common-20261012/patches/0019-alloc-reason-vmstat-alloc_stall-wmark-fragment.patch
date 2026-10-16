@@ -1,0 +1,380 @@
+From a161f8243161693874aadadab4b945ed861a76ab Mon Sep 17 00:00:00 2001
+From: Nanzhe <zhaonanzhe@xiaomi.com>
+Date: Sun, 11 Oct 2026 23:16:54 +0800
+Subject: [PATCH 19/23] =?UTF-8?q?=E6=94=B9=E5=8F=98=20alloc=20reason=20?=
+ =?UTF-8?q?=E8=AE=A1=E6=95=B0=E5=AE=9E=E7=8E=B0=EF=BC=88vmstat:=20alloc=5F?=
+ =?UTF-8?q?stall=20wmark/fragment=20=E4=B8=A4=E5=88=86=E6=B3=95=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- page_alloc: ALLOC_STALL_REASON_* + per-cpu last_alloc_stall_reason，
+  在 __zone_watermark_ok()（新增 direct_reclaim 形参）两处失败点记录原因
+- vmscan do_try_to_free_pages 入口按原因累加
+  ALLOC_STALL_WMARK / ALLOC_STALL_FRAGMENT
+- vm_event_item/vmstat: 新增 alloc_stall_wmark / alloc_stall_fragment
+
+ported from common_my_dec def8f58b771d（最终态）；不搬：trace 事件
+（本树无 page_alloc trace 头）、ALLOC_FAIL_*、lru_cache 部分
+
+Change-Id: I1922a34742c89ddcc95ce934973d8646050d6bf0
+---
+ include/linux/mmzone.h        |  2 +-
+ include/linux/vm_event_item.h |  2 ++
+ mm/compaction.c               |  8 ++---
+ mm/page_alloc.c               | 25 ++++++++++----
+ mm/vmscan.c                   | 63 +++++++++++++++++++++++++++++++++--
+ mm/vmstat.c                   | 46 +++++++++++++++++++++++++
+ 6 files changed, 133 insertions(+), 13 deletions(-)
+
+diff --git a/include/linux/mmzone.h b/include/linux/mmzone.h
+index 1dbed81a0235..b6fe74cf77e0 100644
+--- a/include/linux/mmzone.h
++++ b/include/linux/mmzone.h
+@@ -1628,7 +1628,7 @@ static inline unsigned long pgdat_end_pfn(pg_data_t *pgdat)
+ void build_all_zonelists(pg_data_t *pgdat);
+ bool __zone_watermark_ok(struct zone *z, unsigned int order, unsigned long mark,
+ 			 int highest_zoneidx, unsigned int alloc_flags,
+-			 long free_pages);
++			 long free_pages, bool direct_reclaim);
+ bool zone_watermark_ok(struct zone *z, unsigned int order,
+ 		unsigned long mark, int highest_zoneidx,
+ 		unsigned int alloc_flags);
+diff --git a/include/linux/vm_event_item.h b/include/linux/vm_event_item.h
+index 93b8b9d36057..7ab6d49c247d 100644
+--- a/include/linux/vm_event_item.h
++++ b/include/linux/vm_event_item.h
+@@ -68,6 +68,8 @@ enum vm_event_item { PGPGIN, PGPGOUT, PSWPIN, PSWPOUT,
+ 		COMPACTSTALL, COMPACTFAIL, COMPACTSUCCESS,
+ 		KCOMPACTD_WAKE,
+ 		KCOMPACTD_MIGRATE_SCANNED, KCOMPACTD_FREE_SCANNED,
++		ALLOC_STALL_WMARK,
++		ALLOC_STALL_FRAGMENT,
+ 		KCOMPACTD_TIMEOUT_WAKE,
+ 		KCOMPACTD_WAKE_REQUEST,
+ #endif
+diff --git a/mm/compaction.c b/mm/compaction.c
+index 3e82a6a17a12..88f7d760b562 100644
+--- a/mm/compaction.c
++++ b/mm/compaction.c
+@@ -2483,7 +2483,7 @@ static enum compact_result __compact_finished(struct compact_control *cc)
+ 					high_wmark_pages(cc->zone),
+ 					cc->highest_zoneidx, cc->alloc_flags,
+ 					zone_page_state(cc->zone,
+-							NR_FREE_PAGES_BLOCKS)))
++							NR_FREE_PAGES_BLOCKS), false))
+ 			return COMPACT_SUCCESS;
+ 
+ 		return COMPACT_CONTINUE;
+@@ -2563,7 +2563,7 @@ static bool __compaction_suitable(struct zone *zone, int order,
+ 	if (order > PAGE_ALLOC_COSTLY_ORDER)
+ 		watermark += low_wmark_pages(zone) - min_wmark_pages(zone);
+ 	return __zone_watermark_ok(zone, 0, watermark, highest_zoneidx,
+-				   ALLOC_CMA, free_pages);
++				   ALLOC_CMA, free_pages, false);
+ }
+ 
+ /*
+@@ -2704,7 +2704,7 @@ compaction_suit_allocation_order(struct zone *zone, unsigned int order,
+ 
+ 	watermark = wmark_pages(zone, alloc_flags & ALLOC_WMARK_MASK);
+ 	if (__zone_watermark_ok(zone, order, watermark, highest_zoneidx,
+-				alloc_flags, free_pages))
++				alloc_flags, free_pages, false))
+ 		return COMPACT_SUCCESS;
+ 
+ 	/*
+@@ -2720,7 +2720,7 @@ compaction_suit_allocation_order(struct zone *zone, unsigned int order,
+ 	    !(alloc_flags & ALLOC_CMA)) {
+ 		if (!__zone_watermark_ok(zone, 0, watermark + compact_gap(order),
+ 					 highest_zoneidx, 0,
+-					 zone_page_state(zone, NR_FREE_PAGES)))
++					 zone_page_state(zone, NR_FREE_PAGES), false))
+ 			return COMPACT_SKIPPED;
+ 	}
+ 
+diff --git a/mm/page_alloc.c b/mm/page_alloc.c
+index 53ffa4222f03..7c5057c2d876 100644
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -3585,9 +3585,14 @@ static inline long __zone_watermark_unusable_free(struct zone *z,
+  * one free page of a suitable size. Checking now avoids taking the zone lock
+  * to check in the allocation paths if no pages are free.
+  */
++#define ALLOC_STALL_REASON_NONE		0
++#define ALLOC_STALL_REASON_WMARK	1
++#define ALLOC_STALL_REASON_FRAGMENT	2
++DEFINE_PER_CPU(int, last_alloc_stall_reason);
++
+ bool __zone_watermark_ok(struct zone *z, unsigned int order, unsigned long mark,
+ 			 int highest_zoneidx, unsigned int alloc_flags,
+-			 long free_pages)
++			 long free_pages, bool direct_reclaim)
+ {
+ 	long min = mark;
+ 	int o;
+@@ -3629,8 +3634,12 @@ bool __zone_watermark_ok(struct zone *z, unsigned int order, unsigned long mark,
+ 	 * are not met, then a high-order request also cannot go ahead
+ 	 * even if a suitable page happened to be free.
+ 	 */
+-	if (free_pages <= min + z->lowmem_reserve[highest_zoneidx])
++	if (free_pages <= min + z->lowmem_reserve[highest_zoneidx]) {
++		if (direct_reclaim)
++			__this_cpu_write(last_alloc_stall_reason,
++					 ALLOC_STALL_REASON_WMARK);
+ 		return false;
++	}
+ 
+ 	/* If this is an order-0 request then the watermark is fine */
+ 	if (!order)
+@@ -3660,6 +3669,9 @@ bool __zone_watermark_ok(struct zone *z, unsigned int order, unsigned long mark,
+ 			return true;
+ 		}
+ 	}
++	if (direct_reclaim)
++		__this_cpu_write(last_alloc_stall_reason,
++				 ALLOC_STALL_REASON_FRAGMENT);
+ 	return false;
+ }
+ 
+@@ -3667,7 +3679,7 @@ bool zone_watermark_ok(struct zone *z, unsigned int order, unsigned long mark,
+ 		      int highest_zoneidx, unsigned int alloc_flags)
+ {
+ 	return __zone_watermark_ok(z, order, mark, highest_zoneidx, alloc_flags,
+-					zone_page_state(z, NR_FREE_PAGES));
++					zone_page_state(z, NR_FREE_PAGES), false);
+ }
+ 
+ static inline bool zone_watermark_fast(struct zone *z, unsigned int order,
+@@ -3696,7 +3708,7 @@ static inline bool zone_watermark_fast(struct zone *z, unsigned int order,
+ 	}
+ 
+ 	if (__zone_watermark_ok(z, order, mark, highest_zoneidx, alloc_flags,
+-					free_pages))
++					free_pages, false))
+ 		return true;
+ 
+ 	/*
+@@ -3709,7 +3721,7 @@ static inline bool zone_watermark_fast(struct zone *z, unsigned int order,
+ 		&& ((alloc_flags & ALLOC_WMARK_MASK) == WMARK_MIN))) {
+ 		mark = z->_watermark[WMARK_MIN];
+ 		return __zone_watermark_ok(z, order, mark, highest_zoneidx,
+-					alloc_flags, free_pages);
++					alloc_flags, free_pages, false);
+ 	}
+ 
+ 	return false;
+@@ -4624,7 +4636,8 @@ should_reclaim_retry(gfp_t gfp_mask, unsigned order,
+ 		 * reclaimable pages?
+ 		 */
+ 		wmark = __zone_watermark_ok(zone, order, min_wmark,
+-				ac->highest_zoneidx, alloc_flags, available);
++				ac->highest_zoneidx, alloc_flags, available,
++				true);
+ 		trace_reclaim_retry_zone(z, order, reclaimable,
+ 				available, min_wmark, *no_progress_loops, wmark);
+ 		if (wmark) {
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index eb0dba4f3311..373610c9447b 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -68,6 +68,12 @@
+ #include "internal.h"
+ #include "swap.h"
+ 
++/* per-cpu alloc stall reason from page_alloc.c */
++#define ALLOC_STALL_REASON_NONE		0
++#define ALLOC_STALL_REASON_WMARK	1
++#define ALLOC_STALL_REASON_FRAGMENT	2
++DECLARE_PER_CPU(int, last_alloc_stall_reason);
++
+ #define CREATE_TRACE_POINTS
+ #include <trace/events/vmscan.h>
+ 
+@@ -438,12 +444,23 @@ void drop_slab(void)
+ 	} while ((freed >> shift++) > 1);
+ }
+ 
++#define NR_VM_RECLAIMER_TYPES 4
++
+ #define CHECK_RECLAIMER_OFFSET(type)					\
+ 	do {								\
+ 		BUILD_BUG_ON(PGSTEAL_##type - PGSTEAL_KSWAPD !=		\
+ 			     PGDEMOTE_##type - PGDEMOTE_KSWAPD);	\
+ 		BUILD_BUG_ON(PGSTEAL_##type - PGSTEAL_KSWAPD !=		\
+ 			     PGSCAN_##type - PGSCAN_KSWAPD);		\
++		BUILD_BUG_ON(PGSTEAL_ORDER_##type -			\
++			     PGSTEAL_ORDER_KSWAPD !=			\
++			     PGSTEAL_##type - PGSTEAL_KSWAPD);		\
++		BUILD_BUG_ON(PGSTEAL_ORDER2_##type -			\
++			     PGSTEAL_ORDER2_KSWAPD !=			\
++			     PGSTEAL_##type - PGSTEAL_KSWAPD);		\
++		BUILD_BUG_ON(PGSTEAL_ORDER10_##type -			\
++			     PGSTEAL_ORDER10_KSWAPD !=			\
++			     PGSTEAL_##type - PGSTEAL_KSWAPD);		\
+ 	} while (0)
+ 
+ static int reclaimer_offset(struct scan_control *sc)
+@@ -1058,6 +1075,18 @@ static bool may_enter_fs(struct folio *folio, gfp_t gfp_mask)
+ /*
+  * shrink_folio_list() returns the number of reclaimed pages
+  */
++static void reclaim_stat_add_reclaimed_folio(struct reclaim_stat *stat,
++						     struct folio *folio,
++						     unsigned int nr_pages)
++{
++	unsigned int order = folio_order(folio);
++
++	if (unlikely(order >= ARRAY_SIZE(stat->nr_reclaimed_ordbkt)))
++		order = ARRAY_SIZE(stat->nr_reclaimed_ordbkt) - 1;
++
++	stat->nr_reclaimed_ordbkt[order] += nr_pages;
++}
++
+ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ 		struct pglist_data *pgdat, struct scan_control *sc,
+ 		struct reclaim_stat *stat, bool ignore_references,
+@@ -1481,6 +1510,8 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ 					 * leave it off the LRU).
+ 					 */
+ 					nr_reclaimed += nr_pages;
++					reclaim_stat_add_reclaimed_folio(stat, folio,
++									 nr_pages);
+ 					continue;
+ 				}
+ 			}
+@@ -1511,6 +1542,7 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ 		 * all pages in it.
+ 		 */
+ 		nr_reclaimed += nr_pages;
++		reclaim_stat_add_reclaimed_folio(stat, folio, nr_pages);
+ 
+ 		folio_unqueue_deferred_split(folio);
+ 		if (folio_batch_add(&free_folios, folio) == 0) {
+@@ -2006,6 +2038,16 @@ static unsigned long shrink_inactive_list(unsigned long nr_to_scan,
+ 	item = PGSTEAL_KSWAPD + reclaimer_offset(sc);
+ 	mod_lruvec_state(lruvec, item, nr_reclaimed);
+ 	mod_lruvec_state(lruvec, PGSTEAL_ANON + file, nr_reclaimed);
++	{
++		int r_off = reclaimer_offset(sc);
++		for (int ob = 0; ob < ARRAY_SIZE(stat.nr_reclaimed_ordbkt); ob++) {
++			if (stat.nr_reclaimed_ordbkt[ob])
++				__count_vm_events(
++					PGSTEAL_ORDER_KSWAPD +
++					ob * NR_VM_RECLAIMER_TYPES + r_off,
++					stat.nr_reclaimed_ordbkt[ob]);
++		}
++	}
+ 
+ 	lruvec_lock_irq(lruvec);
+ 	lru_note_cost_unlock_irq(lruvec, file, stat.nr_pageout,
+@@ -4901,6 +4943,16 @@ static int evict_folios(unsigned long nr_to_scan, struct lruvec *lruvec,
+ 	item = PGSTEAL_KSWAPD + reclaimer_offset(sc);
+ 	mod_lruvec_state(lruvec, item, reclaimed);
+ 	mod_lruvec_state(lruvec, PGSTEAL_ANON + type, reclaimed);
++	{
++		int r_off = reclaimer_offset(sc);
++		for (int ob = 0; ob < ARRAY_SIZE(stat.nr_reclaimed_ordbkt); ob++) {
++			if (stat.nr_reclaimed_ordbkt[ob])
++				__count_vm_events(
++					PGSTEAL_ORDER_KSWAPD +
++					ob * NR_VM_RECLAIMER_TYPES + r_off,
++					stat.nr_reclaimed_ordbkt[ob]);
++		}
++	}
+ 
+ 	list_splice_init(&clean, &list);
+ 
+@@ -6511,8 +6563,15 @@ static unsigned long do_try_to_free_pages(struct zonelist *zonelist,
+ retry:
+ 	delayacct_freepages_start();
+ 
+-	if (!cgroup_reclaim(sc))
++	if (!cgroup_reclaim(sc)) {
++		int reason = __this_cpu_read(last_alloc_stall_reason);
++
+ 		__count_zid_vm_events(ALLOCSTALL, sc->reclaim_idx, 1);
++		if (reason == ALLOC_STALL_REASON_WMARK)
++			count_vm_event(ALLOC_STALL_WMARK);
++		else if (reason == ALLOC_STALL_REASON_FRAGMENT)
++			count_vm_event(ALLOC_STALL_FRAGMENT);
++	}
+ 
+ 	do {
+ 		if (!sc->proactive)
+@@ -6968,7 +7027,7 @@ static bool pgdat_balanced(pg_data_t *pgdat, int order, int highest_zoneidx)
+ 			free_pages = zone_page_state_snapshot(zone, item);
+ 
+ 		if (__zone_watermark_ok(zone, order, mark, highest_zoneidx,
+-					0, free_pages))
++					0, free_pages, false))
+ 			return true;
+ 	}
+ 
+diff --git a/mm/vmstat.c b/mm/vmstat.c
+index c11f0587f23c..0e8407ed58e0 100644
+--- a/mm/vmstat.c
++++ b/mm/vmstat.c
+@@ -1281,6 +1281,50 @@ const char * const vmstat_text[] = {
+ 	[I(PGSTEAL_DIRECT)]			= "pgsteal_direct",
+ 	[I(PGSTEAL_KHUGEPAGED)]			= "pgsteal_khugepaged",
+ 	[I(PGSTEAL_PROACTIVE)]			= "pgsteal_proactive",
++	[I(PGSTEAL_ORDER_KSWAPD)]		= "pgsteal_order0_kswapd",
++	[I(PGSTEAL_ORDER_DIRECT)]		= "pgsteal_order0_direct",
++	[I(PGSTEAL_ORDER_KHUGEPAGED)]		= "pgsteal_order0_khugepaged",
++	[I(PGSTEAL_ORDER_PROACTIVE)]		= "pgsteal_order0_proactive",
++	[I(PGSTEAL_ORDER1_KSWAPD)]		= "pgsteal_order1_kswapd",
++	[I(PGSTEAL_ORDER1_DIRECT)]		= "pgsteal_order1_direct",
++	[I(PGSTEAL_ORDER1_KHUGEPAGED)]		= "pgsteal_order1_khugepaged",
++	[I(PGSTEAL_ORDER1_PROACTIVE)]		= "pgsteal_order1_proactive",
++	[I(PGSTEAL_ORDER2_KSWAPD)]		= "pgsteal_order2_kswapd",
++	[I(PGSTEAL_ORDER2_DIRECT)]		= "pgsteal_order2_direct",
++	[I(PGSTEAL_ORDER2_KHUGEPAGED)]		= "pgsteal_order2_khugepaged",
++	[I(PGSTEAL_ORDER2_PROACTIVE)]		= "pgsteal_order2_proactive",
++	[I(PGSTEAL_ORDER3_KSWAPD)]		= "pgsteal_order3_kswapd",
++	[I(PGSTEAL_ORDER3_DIRECT)]		= "pgsteal_order3_direct",
++	[I(PGSTEAL_ORDER3_KHUGEPAGED)]		= "pgsteal_order3_khugepaged",
++	[I(PGSTEAL_ORDER3_PROACTIVE)]		= "pgsteal_order3_proactive",
++	[I(PGSTEAL_ORDER4_KSWAPD)]		= "pgsteal_order4_kswapd",
++	[I(PGSTEAL_ORDER4_DIRECT)]		= "pgsteal_order4_direct",
++	[I(PGSTEAL_ORDER4_KHUGEPAGED)]		= "pgsteal_order4_khugepaged",
++	[I(PGSTEAL_ORDER4_PROACTIVE)]		= "pgsteal_order4_proactive",
++	[I(PGSTEAL_ORDER5_KSWAPD)]		= "pgsteal_order5_kswapd",
++	[I(PGSTEAL_ORDER5_DIRECT)]		= "pgsteal_order5_direct",
++	[I(PGSTEAL_ORDER5_KHUGEPAGED)]		= "pgsteal_order5_khugepaged",
++	[I(PGSTEAL_ORDER5_PROACTIVE)]		= "pgsteal_order5_proactive",
++	[I(PGSTEAL_ORDER6_KSWAPD)]		= "pgsteal_order6_kswapd",
++	[I(PGSTEAL_ORDER6_DIRECT)]		= "pgsteal_order6_direct",
++	[I(PGSTEAL_ORDER6_KHUGEPAGED)]		= "pgsteal_order6_khugepaged",
++	[I(PGSTEAL_ORDER6_PROACTIVE)]		= "pgsteal_order6_proactive",
++	[I(PGSTEAL_ORDER7_KSWAPD)]		= "pgsteal_order7_kswapd",
++	[I(PGSTEAL_ORDER7_DIRECT)]		= "pgsteal_order7_direct",
++	[I(PGSTEAL_ORDER7_KHUGEPAGED)]		= "pgsteal_order7_khugepaged",
++	[I(PGSTEAL_ORDER7_PROACTIVE)]		= "pgsteal_order7_proactive",
++	[I(PGSTEAL_ORDER8_KSWAPD)]		= "pgsteal_order8_kswapd",
++	[I(PGSTEAL_ORDER8_DIRECT)]		= "pgsteal_order8_direct",
++	[I(PGSTEAL_ORDER8_KHUGEPAGED)]		= "pgsteal_order8_khugepaged",
++	[I(PGSTEAL_ORDER8_PROACTIVE)]		= "pgsteal_order8_proactive",
++	[I(PGSTEAL_ORDER9_KSWAPD)]		= "pgsteal_order9_kswapd",
++	[I(PGSTEAL_ORDER9_DIRECT)]		= "pgsteal_order9_direct",
++	[I(PGSTEAL_ORDER9_KHUGEPAGED)]		= "pgsteal_order9_khugepaged",
++	[I(PGSTEAL_ORDER9_PROACTIVE)]		= "pgsteal_order9_proactive",
++	[I(PGSTEAL_ORDER10_KSWAPD)]		= "pgsteal_order10_kswapd",
++	[I(PGSTEAL_ORDER10_DIRECT)]		= "pgsteal_order10_direct",
++	[I(PGSTEAL_ORDER10_KHUGEPAGED)]		= "pgsteal_order10_khugepaged",
++	[I(PGSTEAL_ORDER10_PROACTIVE)]		= "pgsteal_order10_proactive",
+ 	[I(PGSTEAL_ANON)]			= "pgsteal_anon",
+ 	[I(PGSTEAL_FILE)]			= "pgsteal_file",
+ 	[I(PGSCAN_KSWAPD)]			= "pgscan_kswapd",
+@@ -1493,6 +1537,8 @@ const char * const vmstat_text[] = {
+ 	[I(READAHEAD_ADD_EEXIST)]		= "readahead_add_eexist",
+ 	[I(READAHEAD_RETRY_MIN)]		= "readahead_retry_min",
+ 	[I(READAHEAD_RETRY_MIN_FAIL)]		= "readahead_retry_min_fail",
++	[I(ALLOC_STALL_WMARK)]		= "alloc_stall_wmark",
++	[I(ALLOC_STALL_FRAGMENT)]	= "alloc_stall_fragment",
+ 	[I(KCOMPACTD_TIMEOUT_WAKE)]		= "kcompactd_timeout_wake",
+ 	[I(KCOMPACTD_WAKE_REQUEST)]		= "kcompactd_wake_request",
+ #undef I
+-- 
+2.43.0
+

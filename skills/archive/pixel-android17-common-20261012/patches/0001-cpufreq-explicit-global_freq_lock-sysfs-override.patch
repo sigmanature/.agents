@@ -1,0 +1,141 @@
+From 9a6aef4c460d975ab8d769063cef6f51febe2d3e Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Fri, 28 Aug 2026 12:40:16 +0800
+Subject: [PATCH 01/23] cpufreq: explicit global_freq_lock sysfs override
+
+Add per-cpu global_freq_lock (kHz, 0=disabled) exposed via
+cpuN/cpufreq/global_freq_lock. While locked, all other frequency
+setters (userspace scaling_*, thermal, PM QoS, governor) are ignored.
+Used by experiment preparation to lock cpuinfo_min during cooling and
+75% of max during workload.
+
+Change-Id: Ic2857e1443524c23d355abbcc3915e86c987dcc7
+---
+ drivers/cpufreq/cpufreq.c | 76 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 76 insertions(+)
+
+diff --git a/drivers/cpufreq/cpufreq.c b/drivers/cpufreq/cpufreq.c
+index 96fc4b60ed9b..3bd610202572 100644
+--- a/drivers/cpufreq/cpufreq.c
++++ b/drivers/cpufreq/cpufreq.c
+@@ -34,6 +34,16 @@
+ #include <trace/events/power.h>
+ #include <trace/hooks/cpufreq.h>
+ 
++/*
++ * Explicit frequency lock (global_freq_lock): 0 = disabled; >0 = locked
++ * frequency in kHz. While locked, every other frequency setter is ignored
++ * (userspace scaling_*, thermal cooling, perfmgr hints, PM QoS, governor
++ * requests). The lock is set via sysfs
++ * /sys/devices/system/cpu/cpuN/cpufreq/global_freq_lock; write 0 to unlock.
++ * Cooling phases can lock to cpuinfo_min for the fastest temperature drop.
++ */
++DEFINE_PER_CPU(unsigned int, cpu_freq_lock);
++
+ static LIST_HEAD(cpufreq_policy_list);
+ 
+ /* Macros to iterate over CPU policies */
+@@ -947,6 +957,40 @@ static ssize_t show_bios_limit(struct cpufreq_policy *policy, char *buf)
+ 	return sysfs_emit(buf, "%u\n", policy->cpuinfo.max_freq);
+ }
+ 
++/*
++ * Explicit frequency lock sysfs: cpuN/cpufreq/global_freq_lock
++ * Read: current lock value (0 = unlocked).
++ * Write: lock value in kHz (must be within cpuinfo range) or 0 to unlock.
++ * The policy is refreshed in-place right away (set_policy applies the
++ * override); cpufreq_update_policy() is avoided because the outer store()
++ * already holds the policy write lock.
++ */
++static ssize_t show_global_freq_lock(struct cpufreq_policy *policy, char *buf)
++{
++	return sysfs_emit(buf, "%u\n", per_cpu(cpu_freq_lock, policy->cpu));
++}
++
++static ssize_t store_global_freq_lock(struct cpufreq_policy *policy,
++				      const char *buf, size_t count)
++{
++	unsigned int lock;
++	int ret;
++
++	ret = kstrtouint(buf, 10, &lock);
++	if (ret)
++		return ret;
++
++	if (lock &&
++	    (lock < policy->cpuinfo.min_freq || lock > policy->cpuinfo.max_freq))
++		return -EINVAL;
++
++	per_cpu(cpu_freq_lock, policy->cpu) = lock;
++	refresh_frequency_limits(policy);
++
++	return count;
++}
++cpufreq_freq_attr_rw(global_freq_lock);
++
+ cpufreq_freq_attr_ro_perm(cpuinfo_cur_freq, 0400);
+ cpufreq_freq_attr_ro(cpuinfo_avg_freq);
+ cpufreq_freq_attr_ro(cpuinfo_min_freq);
+@@ -976,6 +1020,7 @@ static struct attribute *cpufreq_attrs[] = {
+ 	&scaling_driver.attr,
+ 	&scaling_available_governors.attr,
+ 	&scaling_setspeed.attr,
++	&global_freq_lock.attr,
+ 	NULL
+ };
+ ATTRIBUTE_GROUPS(cpufreq);
+@@ -2211,6 +2256,14 @@ unsigned int cpufreq_driver_fast_switch(struct cpufreq_policy *policy,
+ 	unsigned int freq;
+ 	int cpu;
+ 
++	/* explicit freq lock: clamp fast-switch requests while locked */
++	{
++		unsigned int lock = per_cpu(cpu_freq_lock, policy->cpu);
++
++		if (lock)
++			target_freq = min(target_freq, lock);
++	}
++
+ 	target_freq = clamp_val(target_freq, policy->min, policy->max);
+ 	freq = cpufreq_driver->fast_switch(policy, target_freq);
+ 
+@@ -2366,6 +2419,14 @@ int __cpufreq_driver_target(struct cpufreq_policy *policy,
+ 	if (cpufreq_disabled())
+ 		return -ENODEV;
+ 
++	/* explicit freq lock: clamp target requests while locked */
++	{
++		unsigned int lock = per_cpu(cpu_freq_lock, policy->cpu);
++
++		if (lock)
++			target_freq = min(target_freq, lock);
++	}
++
+ 	target_freq = __resolve_freq(policy, target_freq, policy->min,
+ 				     policy->max, relation);
+ 
+@@ -2660,6 +2721,21 @@ static int cpufreq_set_policy(struct cpufreq_policy *policy,
+ 	if (ret)
+ 		return ret;
+ 
++	/*
++	 * Explicit freq lock: while locked, override every policy update
++	 * source (userspace scaling_*, thermal cooling, perfmgr hints,
++	 * PM QoS) so that min = max = lock. Unlock (lock=0) restores the
++	 * aggregated QoS values.
++	 */
++	{
++		unsigned int lock = per_cpu(cpu_freq_lock, policy->cpu);
++
++		if (lock) {
++			new_data.min = lock;
++			new_data.max = lock;
++		}
++	}
++
+ 	/*
+ 	 * Resolve policy min/max to available frequencies. It ensures
+ 	 * no frequency resolution will neither overshoot the requested maximum
+-- 
+2.43.0
+

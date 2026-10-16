@@ -1,0 +1,4 @@
+a62a44ea6f390103171dc40e7b94c98437fe8800cb69394d2753c49d2d4543ce  patches/display.patch
+b26ac34bbb49f6d5d253de9a6fe70625608b855b37a1d4d30177f5e971c5644b  patches/touch-common.patch
+cf6ef7c2cfc764409b9957b30edfdf793c4a51d773b1f2b1149efe3b01bbe5ae  patches/touch-fts.patch
+507c540f17b572e041bf81f0913b90b9023435c90523e8455e9cd830aa2d3b4b  patches/touch-sec.patch

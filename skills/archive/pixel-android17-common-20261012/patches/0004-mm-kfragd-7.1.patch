@@ -1,0 +1,389 @@
+From ef9be224a61e1226434eeb87277bbb1e8bcc2c03 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Thu, 8 Oct 2026 19:39:19 +0800
+Subject: [PATCH 04/23] =?UTF-8?q?mm:=20kfragd=20=E5=AD=90=E7=B3=BB?=
+ =?UTF-8?q?=E7=BB=9F=EF=BC=88=E7=A7=BB=E6=A4=8D=E5=88=B0=207.1=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- kfragd 线程/反馈循环（wake kcompactd -> 等 trigger -> 必要时
+  try_to_free_mem_cgroup_pages 补工作区）+ kfragd_init
+- sysctls: compaction_order/kfragd_enabled/frag_high/frag_low/reclaim_batch/
+  interval_ms/force_reclaim
+- movable-free 统计（kfragd_movable_free_below/order0、zone_*）依赖前置
+  commit 21107923 的 mt_nr_free 记账；目标 order 用 compact_hpage_order()
+- kcompactd 协作：should_proactive_compact_node() ||
+  (kfragd_enabled && proactive_compact_trigger)，含 kround/cround trace
+- isolate_freepages_block 增加 kfragd 轮次/空闲量 trace
+
+ported from common_my_dec: 96e1c1075794 / e319e898ddd7 + worktree(HEAD f1ff0167039d)
+not ported (out of scope): isolate_skip_refmismatch、ISO_SKIP_* 归因计数
+
+Change-Id: I87464eed02ab5bc2d25f557c5512f3cfdf5bc7c8
+---
+ mm/compaction.c | 294 +++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 293 insertions(+), 1 deletion(-)
+
+diff --git a/mm/compaction.c b/mm/compaction.c
+index bbf736f6c451..da7feb2bf709 100644
+--- a/mm/compaction.c
++++ b/mm/compaction.c
+@@ -28,6 +28,15 @@
+ #include "internal.h"
+ 
+ #ifdef CONFIG_COMPACTION
++
++int kfragd_enabled;
++int kfragd_frag_high = 70;
++int kfragd_frag_low = 30;
++int kfragd_reclaim_batch = 2048;
++int kfragd_interval_ms = 500;
++int kfragd_force_reclaim;
++
++static struct task_struct *kfragd_thread[MAX_NUMNODES];
+ /*
+  * Fragmentation score check interval for proactive compaction purposes.
+  */
+@@ -600,6 +609,71 @@ static bool compact_unlock_should_abort(spinlock_t *lock,
+ 	return false;
+ }
+ 
++static int sysctl_compaction_order = 2;
++#define for_each_managed_zone_pgdat(zone, pgdat, idx, highidx)  \
++	for ((idx) = 0, (zone) = (pgdat)->node_zones;           \
++	    (idx) <= (highidx);                                 \
++	    (idx)++, (zone)++)                                  \
++		if (!managed_zone(zone))                        \
++			continue;                               \
++		else
++
++static unsigned long kfragd_movable_free_below(pg_data_t *pgdat, int highest_zoneidx)
++{
++	unsigned long movable_free_below = 0;
++	struct zone *zone;
++	int i, o;
++
++	for_each_managed_zone_pgdat(zone, pgdat, i, highest_zoneidx) {
++		for (o = 0; o < sysctl_compaction_order; o++)
++			movable_free_below +=
++				zone->free_area[o].mt_nr_free[MIGRATE_MOVABLE] << o;
++	}
++
++	return movable_free_below;
++}
++
++/*
++ * kfragd/kcompactd round counters for trace correlation.
++ * kround: one kfragd enter->exit loop; cround: one compact_node execution,
++ * globally increasing so even non-kfragd-triggered cnodes get unique ids.
++ */
++static unsigned int kfragd_round_id;
++static unsigned int kcompactd_round_id;
++
++/* Single-zone movable free below sysctl_compaction_order (order0+order1) */
++static unsigned long zone_movable_free_below(struct zone *zone)
++{
++	unsigned long movable_free_below = 0;
++	int o;
++
++	for (o = 0; o < sysctl_compaction_order; o++)
++		movable_free_below +=
++			zone->free_area[o].mt_nr_free[MIGRATE_MOVABLE] << o;
++
++	return movable_free_below;
++}
++
++/* Single-zone movable free at order 0 */
++static unsigned long zone_movable_free_order0(struct zone *zone)
++{
++	return zone->free_area[0].mt_nr_free[MIGRATE_MOVABLE];
++}
++
++/* Node-wide movable free at order 0 (all managed zones) */
++static unsigned long kfragd_movable_free_order0(pg_data_t *pgdat,
++						int highest_zoneidx)
++{
++	unsigned long movable_free_o0 = 0;
++	struct zone *zone;
++	int i;
++
++	for_each_managed_zone_pgdat(zone, pgdat, i, highest_zoneidx)
++		movable_free_o0 += zone->free_area[0].mt_nr_free[MIGRATE_MOVABLE];
++
++	return movable_free_o0;
++}
++
+ /*
+  * Isolate free pages onto a private freelist. If @strict is true, will abort
+  * returning 0 on any invalid PFNs or non-free pages inside of the pageblock
+@@ -711,6 +785,14 @@ static unsigned long isolate_freepages_block(struct compact_control *cc,
+ 
+ 	trace_mm_compaction_isolate_freepages(*start_pfn, blockpfn,
+ 					nr_scanned, total_isolated);
++	trace_printk("%s kround=%u cround=%u zone=%s zfree_below=%lu zfree_o0=%lu nfree_below=%lu nfree_o0=%lu\n",
++			__func__, READ_ONCE(kfragd_round_id), READ_ONCE(kcompactd_round_id),
++			cc->zone->name, zone_movable_free_below(cc->zone),
++			zone_movable_free_order0(cc->zone),
++			kfragd_movable_free_below(cc->zone->zone_pgdat,
++						  cc->zone->zone_pgdat->nr_zones - 1),
++			kfragd_movable_free_order0(cc->zone->zone_pgdat,
++						   cc->zone->zone_pgdat->nr_zones - 1));
+ 
+ 	/* Record how far we have got within the block */
+ 	*start_pfn = blockpfn;
+@@ -3299,6 +3381,123 @@ void wakeup_kcompactd(pg_data_t *pgdat, int order, int highest_zoneidx)
+ 	wake_up_interruptible(&pgdat->kcompactd_wait);
+ }
+ 
++static bool kfragd_should_compact(pg_data_t *pgdat)
++{
++	unsigned int score;
++
++	if (!kfragd_enabled)
++		return false;
++
++	score = fragmentation_score_node(pgdat, compact_hpage_order());
++
++	return score > kfragd_frag_high;
++}
++
++static bool kfragd_target_met(pg_data_t *pgdat)
++{
++	unsigned int score;
++
++	score = fragmentation_score_node(pgdat, compact_hpage_order());
++
++	return score <= kfragd_frag_low;
++}
++
++static bool kfragd_need_reclaim(pg_data_t *pgdat, int highest_zoneidx)
++{
++	unsigned long movable_free_below;
++
++	movable_free_below = kfragd_movable_free_below(pgdat, highest_zoneidx);
++
++	/*
++	 * If MOVABLE free pages below target order < compact_gap worth,
++	 * compaction won't have enough workspace. Need reclaim.
++	 */
++	return movable_free_below < (kfragd_reclaim_batch << 2);
++}
++
++static int kfragd(void *p)
++{
++	pg_data_t *pgdat = (pg_data_t *)p;
++	int highest_zoneidx = pgdat->nr_zones - 1;
++
++	set_freezable();
++
++	while (!kthread_should_stop()) {
++		long timeout = msecs_to_jiffies(kfragd_interval_ms);
++
++		schedule_timeout_interruptible(timeout);
++
++		if (kthread_should_stop())
++			break;
++
++		if (!kfragd_should_compact(pgdat))
++			continue;
++
++		/*
++		 * If fragmentation exceeds high watermark,
++		 * start compact + reclaim feedback loop.
++		 */
++		WRITE_ONCE(kfragd_round_id, READ_ONCE(kfragd_round_id) + 1);
++		trace_printk("kfragd%d kround=%u enter score=%u\n",
++				pgdat->node_id, READ_ONCE(kfragd_round_id),
++				fragmentation_score_node(pgdat, compact_hpage_order()));
++		while (!kthread_should_stop() && !kfragd_target_met(pgdat)) {
++			/* Step 1: Wake kcompactd to do compaction */
++			trace_printk("kfragd%d kround=%u iter_start movable_free=%lu o0=%lu score=%u\n",
++					pgdat->node_id, READ_ONCE(kfragd_round_id),
++					kfragd_movable_free_below(pgdat,
++							   highest_zoneidx),
++					kfragd_movable_free_order0(pgdat,
++							   highest_zoneidx),
++					fragmentation_score_node(pgdat,
++						compact_hpage_order()));
++			pgdat->proactive_compact_trigger = true;
++			wake_up_interruptible(&pgdat->kcompactd_wait);
++
++			while (!kthread_should_stop() &&
++					READ_ONCE(pgdat->proactive_compact_trigger))
++				schedule_timeout_interruptible(msecs_to_jiffies(2));
++
++			if (kfragd_target_met(pgdat))
++				break;
++
++			/*
++			 * Step 2: Compaction scanners likely met.
++			 * Do global reclaim to free up pages
++			 * as compaction workspace.
++			 */
++			if (kfragd_force_reclaim ||
++			    kfragd_need_reclaim(pgdat, highest_zoneidx)) {
++				unsigned long below, reclaimed;
++				below = kfragd_movable_free_below(pgdat,
++							   highest_zoneidx);
++				trace_printk("kfragd%d kround=%u reclaim_before force=%d movable_free=%lu\n",
++						pgdat->node_id, READ_ONCE(kfragd_round_id),
++						kfragd_force_reclaim, below);
++				reclaimed = try_to_free_mem_cgroup_pages(NULL,
++						kfragd_reclaim_batch,
++						GFP_KERNEL, MEMCG_RECLAIM_MAY_SWAP,
++						NULL);
++				trace_printk(
++					"kfragd%d kround=%u reclaim_after force=%d reclaimed=%lu movable_free=%lu score=%u\n",
++					pgdat->node_id, READ_ONCE(kfragd_round_id),
++					kfragd_force_reclaim, reclaimed,
++					kfragd_movable_free_below(pgdat,
++							   highest_zoneidx),
++					fragmentation_score_node(pgdat,
++						compact_hpage_order()));
++			}
++			/* Brief yield before next compact attempt */
++			cond_resched();
++		}
++		trace_printk("kfragd%d kround=%u exit score=%u\n",
++				pgdat->node_id, READ_ONCE(kfragd_round_id),
++				fragmentation_score_node(pgdat, compact_hpage_order()));
++	}
++
++	return 0;
++}
++
+ /*
+  * The background compaction daemon, started as a kernel thread
+  * from the init process.
+@@ -3348,13 +3547,27 @@ static int kcompactd(void *p)
+ 		 * on the fragmentation score, this timeout is updated.
+ 		 */
+ 		timeout = default_timeout;
+-		if (should_proactive_compact_node(pgdat)) {
++		if (should_proactive_compact_node(pgdat) ||
++		    (kfragd_enabled && pgdat->proactive_compact_trigger)) {
+ 			unsigned int prev_score, score;
+ 			unsigned int order = compact_hpage_order();
+ 
++			WRITE_ONCE(kcompactd_round_id, READ_ONCE(kcompactd_round_id) + 1);
+ 			prev_score = fragmentation_score_node(pgdat, order);
++			trace_printk("kcompactd kround=%u cround=%u cnode_start score=%d movable_free=%lu o0=%lu\n",
++					READ_ONCE(kfragd_round_id), READ_ONCE(kcompactd_round_id), prev_score,
++					kfragd_movable_free_below(pgdat,
++							   pgdat->nr_zones - 1),
++					kfragd_movable_free_order0(pgdat,
++							   pgdat->nr_zones - 1));
+ 			compact_node(pgdat, true);
+ 			score = fragmentation_score_node(pgdat, order);
++			trace_printk("kcompactd kround=%u cround=%u cnode_end score=%d movable_free=%lu o0=%lu\n",
++					READ_ONCE(kfragd_round_id), READ_ONCE(kcompactd_round_id), score,
++					kfragd_movable_free_below(pgdat,
++							   pgdat->nr_zones - 1),
++					kfragd_movable_free_order0(pgdat,
++							   pgdat->nr_zones - 1));
+ 			/*
+ 			 * Defer proactive compaction if the fragmentation
+ 			 * score did not go down i.e. no progress made.
+@@ -3451,6 +3664,66 @@ static const struct ctl_table vm_compaction[] = {
+ 		.extra1		= SYSCTL_ONE,
+ 		.extra2		= (void *)&compaction_hpage_order_max,
+ 	},
++	{
++		.procname	= "compaction_order",
++		.data		= &sysctl_compaction_order,
++		.maxlen		= sizeof(int),
++		.mode		= 0644,
++		.proc_handler	= proc_dointvec_minmax,
++		.extra1		= SYSCTL_ZERO,
++	},
++	{
++		.procname	= "kfragd_enabled",
++		.data		= &kfragd_enabled,
++		.maxlen		= sizeof(kfragd_enabled),
++		.mode		= 0644,
++		.proc_handler	= proc_dointvec_minmax,
++		.extra1		= SYSCTL_ZERO,
++		.extra2		= SYSCTL_ONE,
++	},
++	{
++		.procname	= "kfragd_frag_high",
++		.data		= &kfragd_frag_high,
++		.maxlen		= sizeof(kfragd_frag_high),
++		.mode		= 0644,
++		.proc_handler	= proc_dointvec_minmax,
++		.extra1		= SYSCTL_ZERO,
++		.extra2		= SYSCTL_ONE_HUNDRED,
++	},
++	{
++		.procname	= "kfragd_frag_low",
++		.data		= &kfragd_frag_low,
++		.maxlen		= sizeof(kfragd_frag_low),
++		.mode		= 0644,
++		.proc_handler	= proc_dointvec_minmax,
++		.extra1		= SYSCTL_ZERO,
++		.extra2		= SYSCTL_ONE_HUNDRED,
++	},
++	{
++		.procname	= "kfragd_reclaim_batch",
++		.data		= &kfragd_reclaim_batch,
++		.maxlen		= sizeof(kfragd_reclaim_batch),
++		.mode		= 0644,
++		.proc_handler	= proc_dointvec_minmax,
++		.extra1		= SYSCTL_ONE,
++	},
++	{
++		.procname	= "kfragd_interval_ms",
++		.data		= &kfragd_interval_ms,
++		.maxlen		= sizeof(kfragd_interval_ms),
++		.mode		= 0644,
++		.proc_handler	= proc_dointvec_minmax,
++		.extra1		= SYSCTL_ONE,
++	},
++	{
++		.procname	= "kfragd_force_reclaim",
++		.data		= &kfragd_force_reclaim,
++		.maxlen		= sizeof(kfragd_force_reclaim),
++		.mode		= 0644,
++		.proc_handler	= proc_dointvec_minmax,
++		.extra1		= SYSCTL_ZERO,
++		.extra2		= SYSCTL_ONE,
++	},
+ 	{
+ 		.procname	= "extfrag_threshold",
+ 		.data		= &sysctl_extfrag_threshold,
+@@ -3471,12 +3744,31 @@ static const struct ctl_table vm_compaction[] = {
+ 	},
+ };
+ 
++static int kfragd_init(void)
++{
++	int nid;
++
++	for_each_node_state(nid, N_MEMORY) {
++		pg_data_t *pgdat = NODE_DATA(nid);
++
++		kfragd_thread[nid] = kthread_run(kfragd, pgdat,
++				"kfragd%d", nid);
++		if (IS_ERR(kfragd_thread[nid])) {
++			pr_err("Failed to start kfragd on node %d\n", nid);
++			kfragd_thread[nid] = NULL;
++		}
++	}
++
++	return 0;
++}
++
+ static int __init kcompactd_init(void)
+ {
+ 	int nid;
+ 
+ 	for_each_node_state(nid, N_MEMORY)
+ 		kcompactd_run(nid);
++	kfragd_init();
+ 	register_sysctl_init("vm", vm_compaction);
+ 	return 0;
+ }
+-- 
+2.43.0
+

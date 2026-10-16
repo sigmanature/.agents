@@ -1,0 +1,157 @@
+From 2110792330266ec1171a8bd4159e59dcb6a098f6 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Thu, 8 Oct 2026 19:35:07 +0800
+Subject: [PATCH 02/23] mm: track free pages by migratetype for proactive
+ compaction
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Change-Id: Ib28415178638bd9f7e3cbc4c776a8141961902cf
+
+(ported to 7.1 base from common_my_dec 5514788f771d; infra only —
+mm/compaction.c 的 kfragd 代码在后续独立 commit 落地。internal.h 里
+sysctl_compact_order2_threshold 那行删除不适用（本树无此参数）)
+
+Change-Id: If5a3eba622f2f3c04197b0d5d2411c66d2e23ffd
+---
+ include/linux/mmzone.h |  1 +
+ mm/internal.h          |  2 +-
+ mm/mm_init.c           |  1 +
+ mm/page_alloc.c        |  9 ++++++++-
+ mm/vmstat.c            | 30 +++++++-----------------------
+ 5 files changed, 18 insertions(+), 25 deletions(-)
+
+diff --git a/include/linux/mmzone.h b/include/linux/mmzone.h
+index 9adb2ad21da5..1dbed81a0235 100644
+--- a/include/linux/mmzone.h
++++ b/include/linux/mmzone.h
+@@ -192,6 +192,7 @@ extern int page_group_by_mobility_disabled;
+ struct free_area {
+ 	struct list_head	free_list[MIGRATE_TYPES];
+ 	unsigned long		nr_free;
++	unsigned long		mt_nr_free[MIGRATE_TYPES];
+ };
+ 
+ struct pglist_data;
+diff --git a/mm/internal.h b/mm/internal.h
+index 5a2ddcf68e0b..321ffd100d1e 100644
+--- a/mm/internal.h
++++ b/mm/internal.h
+@@ -1110,7 +1110,7 @@ int find_suitable_fallback(struct free_area *area, unsigned int order,
+ 
+ static inline bool free_area_empty(struct free_area *area, int migratetype)
+ {
+-	return list_empty(&area->free_list[migratetype]);
++	return !READ_ONCE(area->mt_nr_free[migratetype]);
+ }
+ 
+ /* mm/util.c */
+diff --git a/mm/mm_init.c b/mm/mm_init.c
+index 46cf001238c5..ca3b102035c9 100644
+--- a/mm/mm_init.c
++++ b/mm/mm_init.c
+@@ -1422,6 +1422,7 @@ static void __meminit zone_init_free_lists(struct zone *zone)
+ 	for_each_migratetype_order(order, t) {
+ 		INIT_LIST_HEAD(&zone->free_area[order].free_list[t]);
+ 		zone->free_area[order].nr_free = 0;
++		zone->free_area[order].mt_nr_free[t] = 0;
+ 	}
+ 
+ #ifdef CONFIG_UNACCEPTED_MEMORY
+diff --git a/mm/page_alloc.c b/mm/page_alloc.c
+index a7a1dc26b034..53ffa4222f03 100644
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -801,6 +801,8 @@ static inline void __add_to_free_list(struct page *page, struct zone *zone,
+ 	else
+ 		list_add(&page->buddy_list, &area->free_list[migratetype]);
+ 	area->nr_free++;
++	WRITE_ONCE(area->mt_nr_free[migratetype],
++		area->mt_nr_free[migratetype] + 1);
+ 
+ 	if (order >= pageblock_order && !is_migrate_isolate(migratetype))
+ 		__mod_zone_page_state(zone, NR_FREE_PAGES_BLOCKS, nr_pages);
+@@ -823,6 +825,8 @@ static inline void move_to_free_list(struct page *page, struct zone *zone,
+ 		     get_pageblock_migratetype(page), old_mt, nr_pages);
+ 
+ 	list_move_tail(&page->buddy_list, &area->free_list[new_mt]);
++	WRITE_ONCE(area->mt_nr_free[old_mt], area->mt_nr_free[old_mt] - 1);
++	WRITE_ONCE(area->mt_nr_free[new_mt], area->mt_nr_free[new_mt] + 1);
+ 
+ 	account_freepages(zone, -nr_pages, old_mt);
+ 	account_freepages(zone, nr_pages, new_mt);
+@@ -838,6 +842,7 @@ static inline void move_to_free_list(struct page *page, struct zone *zone,
+ static inline void __del_page_from_free_list(struct page *page, struct zone *zone,
+ 					     unsigned int order, int migratetype)
+ {
++	struct free_area *area = &zone->free_area[order];
+ 	int nr_pages = 1 << order;
+ 
+         VM_WARN_ONCE(get_pageblock_migratetype(page) != migratetype,
+@@ -851,7 +856,9 @@ static inline void __del_page_from_free_list(struct page *page, struct zone *zon
+ 	list_del(&page->buddy_list);
+ 	__ClearPageBuddy(page);
+ 	set_page_private(page, 0);
+-	zone->free_area[order].nr_free--;
++	area->nr_free--;
++	WRITE_ONCE(area->mt_nr_free[migratetype],
++		area->mt_nr_free[migratetype] - 1);
+ 
+ 	if (order >= pageblock_order && !is_migrate_isolate(migratetype))
+ 		__mod_zone_page_state(zone, NR_FREE_PAGES_BLOCKS, -nr_pages);
+diff --git a/mm/vmstat.c b/mm/vmstat.c
+index f534972f517d..63778a488332 100644
+--- a/mm/vmstat.c
++++ b/mm/vmstat.c
+@@ -1583,32 +1583,16 @@ static void pagetypeinfo_showfree_print(struct seq_file *m,
+ 					zone->name,
+ 					migratetype_names[mtype]);
+ 		for (order = 0; order < NR_PAGE_ORDERS; ++order) {
+-			unsigned long freecount = 0;
+-			struct free_area *area;
+-			struct list_head *curr;
++			unsigned long freecount;
+ 			bool overflow = false;
+ 
+-			area = &(zone->free_area[order]);
+-
+-			list_for_each(curr, &area->free_list[mtype]) {
+-				/*
+-				 * Cap the free_list iteration because it might
+-				 * be really large and we are under a spinlock
+-				 * so a long time spent here could trigger a
+-				 * hard lockup detector. Anyway this is a
+-				 * debugging tool so knowing there is a handful
+-				 * of pages of this order should be more than
+-				 * sufficient.
+-				 */
+-				if (++freecount >= 100000) {
+-					overflow = true;
+-					break;
+-				}
++			/* Keep the same output format for user-space tools compatibility */
++			freecount = READ_ONCE(zone->free_area[order].mt_nr_free[mtype]);
++			if (freecount >= 100000) {
++				overflow = true;
++				freecount = 100000;
+ 			}
+ 			seq_printf(m, "%s%6lu ", overflow ? ">" : "", freecount);
+-			spin_unlock_irq(&zone->lock);
+-			cond_resched();
+-			spin_lock_irq(&zone->lock);
+ 		}
+ 		seq_putc(m, '\n');
+ 	}
+@@ -1626,7 +1610,7 @@ static void pagetypeinfo_showfree(struct seq_file *m, void *arg)
+ 		seq_printf(m, "%6d ", order);
+ 	seq_putc(m, '\n');
+ 
+-	walk_zones_in_node(m, pgdat, true, false, pagetypeinfo_showfree_print);
++	walk_zones_in_node(m, pgdat, true, true, pagetypeinfo_showfree_print);
+ }
+ 
+ static void pagetypeinfo_showblockcount_print(struct seq_file *m,
+-- 
+2.43.0
+

@@ -1,0 +1,23 @@
+9a6aef4c460d cpufreq: explicit global_freq_lock sysfs override
+211079233026 mm: track free pages by migratetype for proactive compaction
+ae0290107078 mm: compaction: 社区 RFC v2 路径 + mTHP 水位 coef 魔改（移植到 7.1）
+ef9be224a61e mm: kfragd 子系统（移植到 7.1）
+e38f723addb8 mm/readahead: 清 __GFP_DIRECT_RECLAIM + readahead_upstream 门控 + EEXIST/retry-min（移植到 7.1）
+3aa8f7f7ba64 增加了page writeback的适配改动
+d1182889edb3 修正inlinecrypt中的偏移计算和folio private api
+3836b0bbfead 将get_age_segment_type给加入到使用真正page级别偏移量
+124dc1c211f2 大改动
+161285b82f4e 对齐f2fs主线改动
+8f9331d07756 ext加上改动 test blk uptodate inode large folio开关阻止dir
+b6cd946d7047 改造f2fs以及ext4的sysfs开关不再使用逐个设备号里面设置开关,增加kcompactd的唤醒原因的vmstat计数
+9a2063083bd9 f2fs: remove f2fs_mark_db_file and DB file detection
+b63d9f4d44a4 提交修复了f2fs全局变量这个改动
+9ff83925035b f2fs: fix zeroing paths for large folios
+bbacdf3dad71 f2fs: fix folio invalidation and clone size accounting
+d1a653588ad3 fs: add fs_disable_large_folio boot parameter to force 4K file folios
+9e4806072d4e zram: sync multi-page compression support from shadow repo
+a161f8243161 改变 alloc reason 计数实现（vmstat: alloc_stall wmark/fragment 两分法）
+20c59cd54139 mm/vmscan: pgsteal 按 order 计数（order0..order10 × reclaimer 类型）
+fb0690c70f4a fs: 收尾 readahead_upstream 门控与 folio order caps（源工作区 tweaks）
+344bf05daad0 mm/filemap: account file page allocation by source
+92c6a7bb7dd2 zram: add sysctl to bypass multi-page compression
