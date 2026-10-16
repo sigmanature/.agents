@@ -1,0 +1,349 @@
+From 9a2063083bd9729a09ddb2c17620280648588cca Mon Sep 17 00:00:00 2001
+From: Nanzhe <zhaonanzhe@xiaomi.com>
+Date: Thu, 2 Jul 2026 16:40:26 +0800
+Subject: [PATCH 13/23] f2fs: remove f2fs_mark_db_file and DB file detection
+
+Change-Id: If6de97748ce34ffbefc6be3840127d6b34402cbd
+---
+ fs/f2fs/checkpoint.c        |   4 --
+ fs/f2fs/data.c              |  32 +---------
+ fs/f2fs/f2fs.h              |  17 ------
+ fs/f2fs/file.c              |  28 +--------
+ include/trace/events/f2fs.h | 114 ------------------------------------
+ 5 files changed, 5 insertions(+), 190 deletions(-)
+
+diff --git a/fs/f2fs/checkpoint.c b/fs/f2fs/checkpoint.c
+index 5f5ffd132078..c00a6b6ebcbd 100644
+--- a/fs/f2fs/checkpoint.c
++++ b/fs/f2fs/checkpoint.c
+@@ -1237,10 +1237,6 @@ void f2fs_update_dirty_folio(struct inode *inode, struct folio *folio)
+ 			!S_ISLNK(inode->i_mode))
+ 		return;
+ 
+-	if (folio_test_large(folio) && !folio_has_ffs(folio) &&
+-	    is_inode_flag_set(inode, FI_DB_FILE))
+-		trace_f2fs_large_folio_dirty_without_ffs(inode, folio);
+-
+ 	spin_lock(&sbi->inode_lock[type]);
+ 	if (type != FILE_INODE || test_opt(sbi, DATA_FLUSH))
+ 		__add_dirty_inode(inode, type);
+diff --git a/fs/f2fs/data.c b/fs/f2fs/data.c
+index 0949b1226bbf..1d8c2ba52078 100644
+--- a/fs/f2fs/data.c
++++ b/fs/f2fs/data.c
+@@ -415,11 +415,6 @@ static void f2fs_write_end_io(struct bio *bio)
+ 
+ 		if (unlikely(bio->bi_status != BLK_STS_OK)) {
+ 			mapping_set_error(folio->mapping, -EIO);
+-			if (is_inode_flag_set(folio->mapping->host,
+-						FI_DB_FILE))
+-				trace_f2fs_mapping_set_error(
+-					folio->mapping->host, -EIO,
+-					current->pid);
+ 			if (type == F2FS_WB_CP_DATA)
+ 				f2fs_stop_checkpoint(sbi, true,
+ 						STOP_CP_REASON_WRITE_FAIL);
+@@ -2560,11 +2555,8 @@ static struct f2fs_folio_state *ffs_find_or_alloc(struct folio *folio)
+ 	ffs->private_flags = private_flags;
+ 	if (folio_test_uptodate(folio))
+ 		bitmap_set(ffs->state, 0, nr_subpages);
+-	if (folio_test_dirty(folio)) {
+-		if (inode && is_inode_flag_set(inode, FI_DB_FILE))
+-			trace_f2fs_large_folio_ffs_bootstrap_dirty(inode, folio);
++	if (folio_test_dirty(folio))
+ 		bitmap_set(ffs->state, nr_subpages, nr_subpages);
+-	}
+ 
+ 	if (folio_test_private(folio))
+ 		folio_detach_private(folio);
+@@ -2951,10 +2943,6 @@ static int f2fs_read_data_large_folio(struct inode *inode,
+ 				spin_lock_irq(&ffs->state_lock);
+ 				__ffs_mark_subrange_uptodate(folio, ffs,
+ 						page_offset, PAGE_SIZE);
+-				if (is_inode_flag_set(inode, FI_DB_FILE))
+-					trace_f2fs_read_large_folio_hole(inode,
+-						folio, offset,
+-						ffs_test_blk_uptodate(folio, index));
+ 				spin_unlock_irq(&ffs->state_lock);
+ 			}
+ 			nrpages -= len_blks;
+@@ -2974,9 +2962,6 @@ static int f2fs_read_data_large_folio(struct inode *inode,
+ 			spin_lock_irq(&ffs->state_lock);
+ 			ffs->read_pages_pending += len_blks;
+ 			spin_unlock_irq(&ffs->state_lock);
+-			if (is_inode_flag_set(inode, FI_DB_FILE))
+-				trace_f2fs_read_large_folio_mapped(inode, folio,
+-						offset, len_blks);
+ 		}
+ 
+ 		/*
+@@ -3551,16 +3536,6 @@ static int f2fs_write_single_data_folio(struct folio *folio, int *submitted,
+ 			atomic_add(1, &ffs->write_pages_pending);
+ 		}
+ 
+-	if (folio_test_large(folio) &&
+-	    is_inode_flag_set(inode, FI_DB_FILE) &&
+-	    trace_f2fs_large_folio_write_zero_subpage_enabled() &&
+-	    f2fs_large_folio_subpage_is_all_zero(folio, i)) {
+-			trace_f2fs_large_folio_write_zero_subpage(inode, folio,
+-					data_idx, i, start, end, has_ffs,
+-					ffs_test_blk_dirty(folio, data_idx),
+-					ffs_test_blk_uptodate(folio, data_idx));
+-		}
+-
+ 		set_new_dnode(&dn, dn_inode, NULL, NULL, 0);
+ 
+ 		/* 1) Fast path: extent cache hit + IPU */
+@@ -3693,8 +3668,6 @@ int f2fs_write_single_data_page(struct folio *folio, int *submitted,
+ 	/* we should bypass data pages to proceed the kworker jobs */
+ 	if (unlikely(f2fs_cp_error(sbi))) {
+ 		mapping_set_error(folio->mapping, -EIO);
+-		if (is_inode_flag_set(inode, FI_DB_FILE))
+-			trace_f2fs_mapping_set_error(inode, -EIO, current->pid);
+ 		/*
+ 		 * don't drop any dirty dentry pages for keeping lastest
+ 		 * directory structure.
+@@ -4919,8 +4892,7 @@ static int f2fs_write_begin(const struct kiocb *iocb,
+ 	block_t blkaddr = NULL_ADDR;
+ 	int err = 0;
+ 
+-	if (is_inode_flag_set(inode, FI_DB_FILE))
+-		trace_f2fs_write_begin(inode, pos, len);
++	trace_f2fs_write_begin(inode, pos, len);
+ 
+ 	if (!f2fs_is_checkpoint_ready(sbi)) {
+ 		err = -ENOSPC;
+diff --git a/fs/f2fs/f2fs.h b/fs/f2fs/f2fs.h
+index a07a26b5b3c1..37c8f7a4e2e2 100644
+--- a/fs/f2fs/f2fs.h
++++ b/fs/f2fs/f2fs.h
+@@ -930,7 +930,6 @@ enum {
+ 	FI_ATOMIC_REPLACE,	/* indicate atomic replace */
+ 	FI_OPENED_FILE,		/* indicate file has been opened */
+ 	FI_DONATE_FINISHED,	/* indicate page donation of file has been finished */
+-	FI_DB_FILE,		/* track file as SQLite/DB for folio tracing */
+ 	FI_MAX,			/* max flag, never be used */
+ };
+ 
+@@ -5146,22 +5145,6 @@ static inline void f2fs_set_inode_mapping_order(struct inode *inode)
+ 	mapping_set_folio_order_range(inode->i_mapping, min_order, max_order);
+ }
+ 
+-static inline bool f2fs_is_db_dentry(const struct dentry *dentry)
+-{
+-	const char *name = dentry->d_name.name;
+-	int len = dentry->d_name.len;
+-
+-	if (len < 7)
+-		return false;
+-
+-	/* only match .db-shm files */
+-	if (!strcmp(name + len - 7, ".db-shm"))
+-		return true;
+-	return false;
+-}
+-
+-void f2fs_mark_db_file(struct inode *inode, struct dentry *dentry);
+-
+ static inline bool f2fs_block_unit_discard(struct f2fs_sb_info *sbi)
+ {
+ 	return F2FS_OPTION(sbi).discard_unit == DISCARD_UNIT_BLOCK;
+diff --git a/fs/f2fs/file.c b/fs/f2fs/file.c
+index a3a309f88747..969de340ddf0 100644
+--- a/fs/f2fs/file.c
++++ b/fs/f2fs/file.c
+@@ -55,8 +55,6 @@ static void f2fs_zero_post_eof_page(struct inode *inode,
+ 		filemap_invalidate_unlock(inode->i_mapping);
+ }
+ 
+-void f2fs_mark_db_file(struct inode *inode, struct dentry *dentry);
+-
+ static vm_fault_t f2fs_filemap_fault(struct vm_fault *vmf)
+ {
+ 	struct inode *inode = file_inode(vmf->vma->vm_file);
+@@ -68,8 +66,7 @@ static vm_fault_t f2fs_filemap_fault(struct vm_fault *vmf)
+ 		f2fs_update_iostat(F2FS_I_SB(inode), inode,
+ 					APP_MAPPED_READ_IO, F2FS_BLKSIZE);
+ 
+-	if (is_inode_flag_set(inode, FI_DB_FILE))
+-		trace_f2fs_filemap_fault(inode, vmf->pgoff, flags, ret);
++	trace_f2fs_filemap_fault(inode, vmf->pgoff, flags, ret);
+ 
+ 	return ret;
+ }
+@@ -150,11 +147,6 @@ static vm_fault_t f2fs_vm_page_mkwrite(struct vm_fault *vmf)
+ 					valid_end - folio_start - subpage_off : 0;
+ 	}
+ 
+-	if (is_inode_flag_set(inode, FI_DB_FILE))
+-		trace_f2fs_large_folio_mkwrite(inode, folio, pidx, pos, isize,
+-				valid_end, dirty_len, need_alloc,
+-				folio_has_ffs(folio), folio_test_dirty(folio));
+-
+ 	if (unlikely(folio->mapping != inode->i_mapping ||
+ 			pos >= isize ||
+ 			!ffs_test_blk_uptodate(folio,
+@@ -224,9 +216,8 @@ static vm_fault_t f2fs_vm_page_mkwrite(struct vm_fault *vmf)
+ out:
+ 	ret = vmf_fs_error(err);
+ 
+-	if (is_inode_flag_set(inode, FI_DB_FILE))
+-		trace_f2fs_vm_page_mkwrite(inode, pidx, folio->index,
+-					   vmf->vma->vm_flags, ret);
++	trace_f2fs_vm_page_mkwrite(inode, pidx, folio->index,
++				   vmf->vma->vm_flags, ret);
+ 	return ret;
+ }
+ 
+@@ -680,23 +671,10 @@ static int f2fs_file_open(struct inode *inode, struct file *filp)
+ 	err = finish_preallocate_blocks(inode);
+ 	if (!err) {
+ 		atomic_inc(&F2FS_I(inode)->open_count);
+-		f2fs_mark_db_file(inode, filp->f_path.dentry);
+ 	}
+ 	return err;
+ }
+ 
+-void f2fs_mark_db_file(struct inode *inode, struct dentry *dentry)
+-{
+-	if (is_inode_flag_set(inode, FI_DB_FILE))
+-		return;
+-
+-	if (f2fs_is_db_dentry(dentry)) {
+-		set_inode_flag(inode, FI_DB_FILE);
+-		trace_f2fs_db_file_detected(inode,
+-				dentry->d_name.name, dentry->d_name.len);
+-	}
+-}
+-
+ void f2fs_truncate_data_blocks_range(struct dnode_of_data *dn, int count)
+ {
+ 	struct f2fs_sb_info *sbi = F2FS_I_SB(dn->inode);
+diff --git a/include/trace/events/f2fs.h b/include/trace/events/f2fs.h
+index c692c86a8b42..c4b45e66bb77 100644
+--- a/include/trace/events/f2fs.h
++++ b/include/trace/events/f2fs.h
+@@ -1909,120 +1909,6 @@ TRACE_EVENT(f2fs_readpages,
+ 		__entry->max_order)
+ );
+ 
+-
+-TRACE_EVENT(f2fs_db_file_detected,
+-
+-	TP_PROTO(struct inode *inode, const char *name, int namelen),
+-
+-	TP_ARGS(inode, name, namelen),
+-
+-	TP_STRUCT__entry(
+-		__field(dev_t,	dev)
+-		__field(ino_t,	ino)
+-		__array(char,	name, 64)
+-	),
+-
+-	TP_fast_assign(
+-		__entry->dev	= inode->i_sb->s_dev;
+-		__entry->ino	= inode->i_ino;
+-		memcpy(__entry->name, name, min(namelen, 63));
+-		__entry->name[min(namelen, 63)] = '\0';
+-	),
+-
+-	TP_printk("dev=(%d,%d) ino=%lu name=%s",
+-		show_dev_ino(__entry),
+-		__entry->name)
+-);
+-
+-
+-
+-TRACE_EVENT(f2fs_writepages,
+-
+-	TP_PROTO(struct inode *inode, struct writeback_control *wbc, int type),
+-
+-	TP_ARGS(inode, wbc, type),
+-
+-	TP_STRUCT__entry(
+-		__field(u64,	ino)
+-		__field(loff_t,	range_start)
+-		__field(loff_t,	range_end)
+-		__field(long,	nr_to_write)
+-		__field(long,	pages_skipped)
+-		__field(pgoff_t, writeback_index)
+-		__field(dev_t,	dev)
+-		__field(int,	type)
+-		__field(int,	dir)
+-		__field(int,	sync_mode)
+-		__field(char,	for_kupdate)
+-		__field(char,	for_background)
+-		__field(char,	tagged_writepages)
+-		__field(char,	range_cyclic)
+-		__field(char,	for_sync)
+-	),
+-
+-	TP_fast_assign(
+-		__entry->dev		= inode->i_sb->s_dev;
+-		__entry->ino		= inode->i_ino;
+-		__entry->type		= type;
+-		__entry->dir		= S_ISDIR(inode->i_mode);
+-		__entry->nr_to_write	= wbc->nr_to_write;
+-		__entry->pages_skipped	= wbc->pages_skipped;
+-		__entry->range_start	= wbc->range_start;
+-		__entry->range_end	= wbc->range_end;
+-		__entry->writeback_index = inode->i_mapping->writeback_index;
+-		__entry->sync_mode	= wbc->sync_mode;
+-		__entry->for_kupdate	= wbc->for_kupdate;
+-		__entry->for_background	= wbc->for_background;
+-		__entry->tagged_writepages	= wbc->tagged_writepages;
+-		__entry->range_cyclic	= wbc->range_cyclic;
+-		__entry->for_sync	= wbc->for_sync;
+-	),
+-
+-	TP_printk("dev = (%d,%d), ino = %llu, %s, %s, nr_to_write %ld, "
+-		"skipped %ld, start %lld, end %lld, wb_idx %lu, sync_mode %d, "
+-		"kupdate %u background %u tagged %u cyclic %u sync %u",
+-		show_dev_ino(__entry),
+-		show_block_type(__entry->type),
+-		show_file_type(__entry->dir),
+-		__entry->nr_to_write,
+-		__entry->pages_skipped,
+-		__entry->range_start,
+-		__entry->range_end,
+-		(unsigned long)__entry->writeback_index,
+-		__entry->sync_mode,
+-		__entry->for_kupdate,
+-		__entry->for_background,
+-		__entry->tagged_writepages,
+-		__entry->range_cyclic,
+-		__entry->for_sync)
+-);
+-
+-TRACE_EVENT(f2fs_readpages,
+-
+-	TP_PROTO(struct inode *inode, pgoff_t start, unsigned int nrpage),
+-
+-	TP_ARGS(inode, start, nrpage),
+-
+-	TP_STRUCT__entry(
+-		__field(u64,	ino)
+-		__field(pgoff_t,	start)
+-		__field(dev_t,	dev)
+-		__field(unsigned int,	nrpage)
+-	),
+-
+-	TP_fast_assign(
+-		__entry->dev	= inode->i_sb->s_dev;
+-		__entry->ino	= inode->i_ino;
+-		__entry->start	= start;
+-		__entry->nrpage	= nrpage;
+-	),
+-
+-	TP_printk("dev = (%d,%d), ino = %llu, start = %lu nrpage = %u",
+-		show_dev_ino(__entry),
+-		(unsigned long)__entry->start,
+-		__entry->nrpage)
+-);
+-
+ TRACE_EVENT(f2fs_write_checkpoint,
+ 
+ 	TP_PROTO(struct super_block *sb, int reason, u16 phase),
+-- 
+2.43.0
+

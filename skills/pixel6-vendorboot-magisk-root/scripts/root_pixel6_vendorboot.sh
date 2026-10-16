@@ -4,9 +4,9 @@
 # Pipeline (6 stages): precheck -> fetch device's own vendor_boot ->
 #   unpack -> patch fragment00 -> flash vendor_boot: (dlkm untouched) ->
 #   reboot + verify root (auto install Magisk app, guide su grant)
-# Optional env overrides:
-#   MAGISK_DIR=/home/nzzhao/learn_os/magi_extract
-#   UNPACK_TOOL=/home/nzzhao/learn_os/pixel_android17/tools/mkbootimg/unpack_bootimg.py
+# Optional env overrides (relative paths are resolved against this script's dir):
+#   MAGISK_DIR=./magi_extract        (default: scripts/magi_extract)
+#   UNPACK_TOOL=./unpack_bootimg.py  (default: scripts/unpack_bootimg.py)
 
 set -u -o pipefail
 
@@ -16,9 +16,10 @@ if [ -z "$SERIAL" ]; then
   exit 1
 fi
 
-MAGISK_DIR="${MAGISK_DIR:-/home/nzzhao/learn_os/magi_extract}"
-UNPACK_TOOL="${UNPACK_TOOL:-/home/nzzhao/learn_os/pixel_android17/tools/mkbootimg/unpack_bootimg.py}"
-SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SKILL_DIR="$(cd "$SCRIPTS_DIR/.." && pwd)"
+MAGISK_DIR="${MAGISK_DIR:-$SCRIPTS_DIR/magi_extract}"
+UNPACK_TOOL="${UNPACK_TOOL:-$SCRIPTS_DIR/unpack_bootimg.py}"
 
 TS="$(date +%Y%m%d_%H%M%S)"
 RUN="/home/nzzhao/learn_os/event_layer/pixel6_magisk_${SERIAL}_${TS}"
@@ -81,9 +82,12 @@ if [ "$MODE" = adb ]; then
   run adb -s "$SERIAL" reboot bootloader || die "adb reboot bootloader failed"
 fi
 wait_fastboot || die "device never appeared in fastboot"
-PART="vendor_boot${SLOT#_}"
-say "fetching $PART (device's own image, slot $SLOT)"
-run fastboot -s "$SERIAL" fetch "$PART" "$RUN/vendor_boot.img" || die "fastboot fetch failed"
+# Use the base partition name; the bootloader resolves it to the current slot.
+# A slot-suffixed name (e.g. vendor_boota) can make the bootloader return
+# partition-size 0 and fail fetch (seen on 1A071FDF600053, 2026-08-20).
+VB_PART="vendor_boot"
+say "fetching $VB_PART (device's own image, bootloader resolves current slot ${SLOT:-_a/_b})"
+run fastboot -s "$SERIAL" fetch "$VB_PART" "$RUN/vendor_boot.img" || die "fastboot fetch failed"
 [ -s "$RUN/vendor_boot.img" ] || die "fetched vendor_boot.img is empty"
 say "fetched: $(stat -c %s "$RUN/vendor_boot.img") bytes, sha256=$(sha256sum "$RUN/vendor_boot.img" | cut -d' ' -f1)"
 

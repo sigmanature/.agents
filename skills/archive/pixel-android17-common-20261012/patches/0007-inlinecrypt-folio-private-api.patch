@@ -1,0 +1,120 @@
+From d1182889edb34e18daeb852fe5edd9c3f3280d8a Mon Sep 17 00:00:00 2001
+From: Nanzhe <zhaonanzhe@xiaomi.com>
+Date: Mon, 30 Mar 2026 17:16:50 +0800
+Subject: [PATCH 07/23] =?UTF-8?q?=E4=BF=AE=E6=AD=A3inlinecrypt=E4=B8=AD?=
+ =?UTF-8?q?=E7=9A=84=E5=81=8F=E7=A7=BB=E8=AE=A1=E7=AE=97=E5=92=8Cfolio=20p?=
+ =?UTF-8?q?rivate=20api?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Change-Id: I33bbe3c8da6eb8f72b2782a08e39c57e220b2cbf
+---
+ fs/f2fs/data.c    | 16 ++++++++++------
+ fs/f2fs/segment.c |  2 +-
+ 2 files changed, 11 insertions(+), 7 deletions(-)
+
+diff --git a/fs/f2fs/data.c b/fs/f2fs/data.c
+index 0b2f39036d3c..5809ce843b0c 100644
+--- a/fs/f2fs/data.c
++++ b/fs/f2fs/data.c
+@@ -773,6 +773,7 @@ int f2fs_submit_page_bio(struct f2fs_io_info *fio)
+ 	struct folio *fio_folio = fio->folio;
+ 	struct folio *data_folio = fio->encrypted_page ?
+ 			page_folio(fio->encrypted_page) : fio_folio;
++	pgoff_t fio_lblk = fio_folio->index + fio->idx;
+ 
+ 	if (!f2fs_is_valid_blkaddr(fio->sbi, fio->new_blkaddr,
+ 			fio->is_por ? META_POR : (__is_meta_io(fio) ?
+@@ -785,7 +786,7 @@ int f2fs_submit_page_bio(struct f2fs_io_info *fio)
+ 	bio = __bio_alloc(fio, 1);
+ 
+ 	f2fs_set_bio_crypt_ctx(bio, fio_folio->mapping->host,
+-			fio_folio->index, fio, GFP_NOIO);
++			fio_lblk, fio, GFP_NOIO);
+ 	bio_add_folio_nofail(bio, data_folio,
+ 			     F2FS_BLK_TO_BYTES(fio->cnt ? fio->cnt : 1),
+ 			     fio->idx << PAGE_SHIFT);
+@@ -863,6 +864,7 @@ static int add_ipu_page(struct f2fs_io_info *fio, struct bio **bio,
+ {
+ 	struct folio *fio_folio = fio->folio;
+ 	struct f2fs_sb_info *sbi = fio->sbi;
++	pgoff_t fio_lblk = fio_folio->index + fio->idx;
+ 	enum temp_type temp;
+ 	bool found = false;
+ 	int ret = -EAGAIN;
+@@ -884,7 +886,7 @@ static int add_ipu_page(struct f2fs_io_info *fio, struct bio **bio,
+ 							    fio->new_blkaddr));
+ 			if (f2fs_crypt_mergeable_bio(*bio,
+ 					fio_folio->mapping->host,
+-					fio_folio->index, fio) &&
++					fio_lblk, fio) &&
+ 			    bio_add_folio(*bio, folio, folio_size(folio), 0)) {
+ 				ret = 0;
+ 				break;
+@@ -970,6 +972,7 @@ int f2fs_merge_page_bio(struct f2fs_io_info *fio)
+ 	struct folio *data_folio = fio->encrypted_page ?
+ 			page_folio(fio->encrypted_page) : fio->folio;
+ 	struct folio *folio = fio->folio;
++	pgoff_t fio_lblk = folio->index + fio->idx;
+ 
+ 	if (!f2fs_is_valid_blkaddr(fio->sbi, fio->new_blkaddr,
+ 			__is_meta_io(fio) ? META_GENERIC : DATA_GENERIC))
+@@ -984,7 +987,7 @@ int f2fs_merge_page_bio(struct f2fs_io_info *fio)
+ 	if (!bio) {
+ 		bio = __bio_alloc(fio, BIO_MAX_VECS);
+ 		f2fs_set_bio_crypt_ctx(bio, folio->mapping->host,
+-				folio->index, fio, GFP_NOIO);
++				fio_lblk, fio, GFP_NOIO);
+ 
+ 		add_bio_entry(fio->sbi, bio, data_folio, fio->temp);
+ 	} else {
+@@ -1031,6 +1034,7 @@ void f2fs_submit_page_write(struct f2fs_io_info *fio)
+ 	enum page_type btype = PAGE_TYPE_OF_BIO(fio->type);
+ 	struct f2fs_bio_info *io = sbi->write_io[btype] + fio->temp;
+ 	struct folio *bio_folio;
++	pgoff_t fio_lblk = fio->folio->index + fio->idx;
+ 	struct f2fs_lock_context lc;
+ 	enum count_type type;
+ 
+@@ -1078,13 +1082,13 @@ void f2fs_submit_page_write(struct f2fs_io_info *fio)
+ 	    (!io_is_mergeable(sbi, io->bio, io, fio, io->last_block_in_bio,
+ 			      fio->new_blkaddr) ||
+ 	     !f2fs_crypt_mergeable_bio(io->bio, fio_inode(fio),
+-				bio_folio->index, fio)))
++				fio_lblk, fio)))
+ 		__submit_merged_bio(io);
+ alloc_new:
+ 	if (io->bio == NULL) {
+ 		io->bio = __bio_alloc(fio, BIO_MAX_VECS);
+ 		f2fs_set_bio_crypt_ctx(io->bio, fio_inode(fio),
+-				bio_folio->index, fio, GFP_NOIO);
++				fio_lblk, fio, GFP_NOIO);
+ 		io->fio = *fio;
+ 	}
+ 
+@@ -3214,7 +3218,7 @@ bool f2fs_should_update_outplace(struct inode *inode, struct f2fs_io_info *fio)
+ 		return true;
+ 
+ 	if (fio) {
+-		if (page_private_gcing(fio->page))
++		if (folio_test_f2fs_gcing(fio->folio))
+ 			return true;
+ 		if (unlikely(is_sbi_flag_set(sbi, SBI_CP_DISABLED) &&
+ 			f2fs_is_checkpointed_data(sbi, fio->old_blkaddr)))
+diff --git a/fs/f2fs/segment.c b/fs/f2fs/segment.c
+index 788f8b050249..985a209bc52c 100644
+--- a/fs/f2fs/segment.c
++++ b/fs/f2fs/segment.c
+@@ -3687,7 +3687,7 @@ static int __get_segment_type_6(struct f2fs_io_info *fio)
+ 		if (is_inode_flag_set(inode, FI_ALIGNED_WRITE))
+ 			return CURSEG_COLD_DATA_PINNED;
+ 
+-		if (page_private_gcing(fio->page)) {
++		if (folio_test_f2fs_gcing(fio->folio)) {
+ 			if (fio->sbi->am.atgc_enabled &&
+ 				(fio->io_type == FS_DATA_IO) &&
+ 				(fio->sbi->gc_mode != GC_URGENT_HIGH) &&
+-- 
+2.43.0
+

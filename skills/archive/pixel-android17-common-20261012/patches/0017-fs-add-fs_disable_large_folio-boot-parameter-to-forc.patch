@@ -1,0 +1,160 @@
+From d1a653588ad3807de63950914ed55afab53cb76c Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Tue, 18 Aug 2026 22:25:28 +0800
+Subject: [PATCH 17/23] fs: add fs_disable_large_folio boot parameter to force
+ 4K file folios
+
+fs_disable_large_folio=1 clamps readahead to order 0 and forces
+f2fs/ext4 min/max folio order caps to 0, disabling large file folios
+for comparison experiments.
+
+Change-Id: I4e9f44f5cbf192e259c27aa4fdcb8c6e8836ec42
+---
+ fs/ext4/ext4.h  | 2 ++
+ fs/ext4/inode.c | 3 +++
+ fs/ext4/super.c | 4 ++--
+ fs/ext4/sysfs.c | 4 ++++
+ fs/f2fs/f2fs.h  | 5 +++++
+ fs/f2fs/super.c | 4 ++--
+ fs/f2fs/sysfs.c | 2 ++
+ mm/readahead.c  | 9 +++++++++
+ 8 files changed, 29 insertions(+), 4 deletions(-)
+
+diff --git a/fs/ext4/ext4.h b/fs/ext4/ext4.h
+index f1575d6ca251..c1bbf5aa9e33 100644
+--- a/fs/ext4/ext4.h
++++ b/fs/ext4/ext4.h
+@@ -17,6 +17,8 @@
+ #ifndef _EXT4_H
+ #define _EXT4_H
+ 
++extern unsigned int fs_disable_large_folio;
++
+ #include <linux/refcount.h>
+ #include <linux/types.h>
+ #include <linux/blkdev.h>
+diff --git a/fs/ext4/inode.c b/fs/ext4/inode.c
+index 4dd9f3b9be4b..ac0f86b5d435 100644
+--- a/fs/ext4/inode.c
++++ b/fs/ext4/inode.c
+@@ -5228,6 +5228,9 @@ void ext4_set_inode_mapping_order(struct inode *inode)
+ 	unsigned int min_order;
+ 	unsigned int max_order;
+ 
++	if (fs_disable_large_folio)
++		return;
++
+ 	if (!ext4_should_enable_large_folio(inode))
+ 		return;
+ 
+diff --git a/fs/ext4/super.c b/fs/ext4/super.c
+index 218d6cc2412d..1b677957cc60 100644
+--- a/fs/ext4/super.c
++++ b/fs/ext4/super.c
+@@ -5348,8 +5348,8 @@ static int __ext4_fill_super(struct fs_context *fc, struct super_block *sb)
+ 		ctx->journal_ioprio = EXT4_DEF_JOURNAL_IOPRIO;
+ 
+ 	sbi->s_inode_readahead_blks = EXT4_DEF_INODE_READAHEAD_BLKS;
+-	sbi->s_min_folio_order_cap = ext4_min_folio_order_cap;
+-	sbi->s_max_folio_order_cap = ext4_max_folio_order_cap;
++	sbi->s_min_folio_order_cap = fs_disable_large_folio ? 0 : ext4_min_folio_order_cap;
++	sbi->s_max_folio_order_cap = fs_disable_large_folio ? 0 : ext4_max_folio_order_cap;
+ 	sbi->s_sectors_written_start =
+ 		part_stat_read(sb->s_bdev, sectors[STAT_WRITE]);
+ 
+diff --git a/fs/ext4/sysfs.c b/fs/ext4/sysfs.c
+index 52b2744e1318..7942faf1ff35 100644
+--- a/fs/ext4/sysfs.c
++++ b/fs/ext4/sysfs.c
+@@ -141,6 +141,8 @@ static ssize_t ext4_min_folio_order_cap_store(struct kobject *kobj,
+ 	ret = kstrtoul(skip_spaces(buf), 0, &t);
+ 	if (ret)
+ 		return ret;
++	if (fs_disable_large_folio && t)
++		return -EPERM;
+ 	if (t > MAX_PAGECACHE_ORDER)
+ 		return -EINVAL;
+ 
+@@ -166,6 +168,8 @@ static ssize_t ext4_max_folio_order_cap_store(struct kobject *kobj,
+ 	ret = kstrtoul(skip_spaces(buf), 0, &t);
+ 	if (ret)
+ 		return ret;
++	if (fs_disable_large_folio && t)
++		return -EPERM;
+ 	if (t > MAX_PAGECACHE_ORDER)
+ 		return -EINVAL;
+ 
+diff --git a/fs/f2fs/f2fs.h b/fs/f2fs/f2fs.h
+index 37c8f7a4e2e2..a453480b1589 100644
+--- a/fs/f2fs/f2fs.h
++++ b/fs/f2fs/f2fs.h
+@@ -8,6 +8,8 @@
+ #ifndef _LINUX_F2FS_H
+ #define _LINUX_F2FS_H
+ 
++extern unsigned int fs_disable_large_folio;
++
+ #include <linux/uio.h>
+ #include <linux/types.h>
+ #include <linux/mmzone.h>
+@@ -5135,6 +5137,9 @@ static inline void f2fs_set_inode_mapping_order(struct inode *inode)
+ 	unsigned int min_order;
+ 	unsigned int max_order;
+ 
++	if (fs_disable_large_folio)
++		return;
++
+ 	if (!f2fs_inode_may_use_large_folio(inode))
+ 		return;
+ 
+diff --git a/fs/f2fs/super.c b/fs/f2fs/super.c
+index d9c10cb9d7af..4247018c1409 100644
+--- a/fs/f2fs/super.c
++++ b/fs/f2fs/super.c
+@@ -4971,8 +4971,8 @@ static int f2fs_fill_super(struct super_block *sb, struct fs_context *fc)
+ 
+ 	sbi->sb = sb;
+ 
+-	sbi->max_folio_order_cap = f2fs_max_folio_order_cap;
+-	sbi->min_folio_order_cap = f2fs_min_folio_order_cap;
++	sbi->max_folio_order_cap = fs_disable_large_folio ? 0 : f2fs_max_folio_order_cap;
++	sbi->min_folio_order_cap = fs_disable_large_folio ? 0 : f2fs_min_folio_order_cap;
+ 	sbi->large_folio_dirty_mode = 1;
+ 
+ 	/* initialize locks within allocated memory */
+diff --git a/fs/f2fs/sysfs.c b/fs/f2fs/sysfs.c
+index 05f76b9b17d2..23fcd8244ffb 100644
+--- a/fs/f2fs/sysfs.c
++++ b/fs/f2fs/sysfs.c
+@@ -638,6 +638,8 @@ static ssize_t __sbi_store(struct f2fs_attr *a,
+ 
+ 	if (!strcmp(a->attr.name, "min_folio_order_cap") ||
+ 	    !strcmp(a->attr.name, "max_folio_order_cap")) {
++		if (fs_disable_large_folio && t)
++			return -EPERM;
+ 		if (t > 4)
+ 			return -EINVAL;
+ 		*ui = (unsigned int)t;
+diff --git a/mm/readahead.c b/mm/readahead.c
+index 0ea6c1c14fb4..2bd4228a1a0e 100644
+--- a/mm/readahead.c
++++ b/mm/readahead.c
+@@ -147,6 +147,15 @@ unsigned int readahead_upstream = 0;
+ EXPORT_SYMBOL(readahead_upstream);
+ core_param(readahead_upstream, readahead_upstream, uint, 0644);
+ 
++/*
++ * When set via kernel cmdline (fs_disable_large_folio=1), file folios are
++ * forced to order 0: readahead falls back to 4K and f2fs/ext4 never enable
++ * large folios (inode mapping order and sbi caps clamped to 0).
++ */
++unsigned int fs_disable_large_folio = 0;
++EXPORT_SYMBOL(fs_disable_large_folio);
++core_param(fs_disable_large_folio, fs_disable_large_folio, uint, 0644);
++
+ /*
+  * Initialise a struct file's readahead state.  Assumes that the caller has
+  * memset *ra to zero.
+-- 
+2.43.0
+

@@ -1,0 +1,103 @@
+diff --git a/sec_ts.c b/sec_ts.c
+index b30dbed..e7fdfed 100644
+--- a/sec_ts.c
++++ b/sec_ts.c
+@@ -50,6 +50,10 @@ static int sec_ts_input_open(struct input_dev *dev);
+ static void sec_ts_input_close(struct input_dev *dev);
+ #endif
+ 
++struct sec_panel_bridge {
++	struct drm_bridge bridge;
++};
++
+ static int register_panel_bridge(struct sec_ts_data *ts);
+ static void unregister_panel_bridge(struct drm_bridge *bridge);
+ 
+@@ -5400,7 +5404,7 @@ static void sec_ts_remove(struct spi_device *client)
+ 	destroy_workqueue(ts->fw_update_wq);
+ #endif
+ 	if (!fw_update_cancelled)
+-		unregister_panel_bridge(&ts->panel_bridge);
++		unregister_panel_bridge(ts->panel_bridge);
+ 
+ 	disable_irq_nosync(ts->client->irq);
+ 	free_irq(ts->client->irq, ts);
+@@ -6173,8 +6177,7 @@ static bool bridge_is_lp_mode(struct drm_connector *connector)
+ 
+ static void panel_bridge_enable(struct drm_bridge *bridge)
+ {
+-	struct sec_ts_data *ts =
+-		container_of(bridge, struct sec_ts_data, panel_bridge);
++	struct sec_ts_data *ts = bridge->driver_private;
+ 
+ 	pr_debug("%s\n", __func__);
+ 	if (!ts->is_panel_lp_mode)
+@@ -6183,8 +6186,7 @@ static void panel_bridge_enable(struct drm_bridge *bridge)
+ 
+ static void panel_bridge_disable(struct drm_bridge *bridge)
+ {
+-	struct sec_ts_data *ts =
+-		container_of(bridge, struct sec_ts_data, panel_bridge);
++	struct sec_ts_data *ts = bridge->driver_private;
+ 
+ 	if (bridge->encoder && bridge->encoder->crtc) {
+ 		const struct drm_crtc_state *crtc_state = bridge->encoder->crtc->state;
+@@ -6201,8 +6203,7 @@ static void panel_bridge_mode_set(struct drm_bridge *bridge,
+ 				  const struct drm_display_mode *mode,
+ 				  const struct drm_display_mode *adjusted_mode)
+ {
+-	struct sec_ts_data *ts =
+-		container_of(bridge, struct sec_ts_data, panel_bridge);
++	struct sec_ts_data *ts = bridge->driver_private;
+ 
+ 	if (!ts->connector || !ts->connector->state)
+ 		ts->connector = get_bridge_connector(bridge);
+@@ -6230,13 +6231,21 @@ static const struct drm_bridge_funcs panel_bridge_funcs = {
+ 
+ static int register_panel_bridge(struct sec_ts_data *ts)
+ {
++	struct sec_panel_bridge *panel_bridge;
++
+ 	pr_debug("%s\n", __func__);
++	panel_bridge = devm_drm_bridge_alloc(&ts->client->dev,
++						    struct sec_panel_bridge, bridge,
++						    &panel_bridge_funcs);
++	if (IS_ERR(panel_bridge))
++		return PTR_ERR(panel_bridge);
++
++	ts->panel_bridge = &panel_bridge->bridge;
++	ts->panel_bridge->driver_private = ts;
+ #ifdef CONFIG_OF
+-	ts->panel_bridge.of_node = ts->client->dev.of_node;
++	ts->panel_bridge->of_node = ts->client->dev.of_node;
+ #endif
+-	ts->panel_bridge.funcs = &panel_bridge_funcs;
+-	INIT_LIST_HEAD(&ts->panel_bridge.list);
+-	drm_bridge_add(&ts->panel_bridge);
++	drm_bridge_add(ts->panel_bridge);
+ 
+ 	return 0;
+ }
+@@ -6245,6 +6254,9 @@ static void unregister_panel_bridge(struct drm_bridge *bridge)
+ {
+ 	struct drm_bridge *node;
+ 
++	if (!bridge)
++		return;
++
+ 	pr_debug("%s\n", __func__);
+ 	drm_bridge_remove(bridge);
+ 
+diff --git a/sec_ts.h b/sec_ts.h
+index b0509c1..8c388d6 100644
+--- a/sec_ts.h
++++ b/sec_ts.h
+@@ -955,7 +955,7 @@ struct sec_ts_data {
+ 	struct mutex io_mutex;
+ 	struct mutex eventlock;
+ 
+-	struct drm_bridge panel_bridge;
++	struct drm_bridge *panel_bridge;
+ 	struct drm_connector *connector;
+ 	bool is_panel_lp_mode;
+ 	int display_refresh_rate;	/* Display rate in Hz */
