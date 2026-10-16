@@ -328,6 +328,8 @@ export default {
     }
     console.error(`[hot-hook-shim] ready, config: ${configPath}`)
 
+    const pendingHints = new Map<string, string>()
+
     const hooks: any = {
       dispose: async () => {},
     }
@@ -463,17 +465,25 @@ export default {
 
     hooks["tool.execute.before"] = async (input: any, output: any) => {
       const args = isRecord(output?.args) ? output.args : {}
-      await runHooks("tool.execute.before", configPath, {
-        sessionID: input.sessionID, tool: input.tool, callID: input.callID,
-        input: args,
-      }, {
-        onMutate(r) {
-          try {
-            const p = JSON.parse(r)
-            if (p.args) Object.assign(output.args, p.args)
-          } catch {}
-        },
-      })
+      try {
+        await runHooks("tool.execute.before", configPath, {
+          sessionID: input.sessionID, tool: input.tool, callID: input.callID,
+          input: args,
+        }, {
+          onMutate(r) {
+            try {
+              const p = JSON.parse(r)
+              if (p.args) Object.assign(output.args, p.args)
+              if (typeof p.hint === "string" && p.hint && input.callID) {
+                pendingHints.set(input.callID, p.hint)
+              }
+            } catch {}
+          },
+        })
+      } catch (e) {
+        if (input.callID) pendingHints.delete(input.callID)
+        throw e
+      }
     }
 
     hooks["tool.execute.after"] = async (input: any, output: any) => {
@@ -493,6 +503,11 @@ export default {
           }
         },
       })
+      const hint = input.callID ? pendingHints.get(input.callID) : undefined
+      if (hint) {
+        pendingHints.delete(input.callID)
+        output.output = (output.output || "") + "\n" + hint
+      }
     }
 
     hooks["command.execute.before"] = async (input: any, _output: any) => {
