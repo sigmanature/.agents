@@ -1,0 +1,814 @@
+From 161285b82f4e2a3db8434e780a13e2fe20b32654 Mon Sep 17 00:00:00 2001
+From: Nanzhe <zhaonanzhe@xiaomi.com>
+Date: Wed, 10 Jun 2026 16:25:56 +0800
+Subject: [PATCH 10/23] =?UTF-8?q?=E5=AF=B9=E9=BD=90f2fs=E4=B8=BB=E7=BA=BF?=
+ =?UTF-8?q?=E6=94=B9=E5=8A=A8?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Change-Id: I517ceccbc79ed54a5fa0cc4576f3e32e5ae4136e
+---
+ fs/f2fs/data.c  | 228 +++++++++++++++++++++++++++++++++++-------------
+ fs/f2fs/f2fs.h  |  49 ++++++++---
+ fs/f2fs/file.c  |  60 +++++++------
+ fs/f2fs/inode.c |   4 +-
+ fs/f2fs/namei.c |   1 +
+ 5 files changed, 243 insertions(+), 99 deletions(-)
+
+diff --git a/fs/f2fs/data.c b/fs/f2fs/data.c
+index 6b31b4dc65b5..49588e971819 100644
+--- a/fs/f2fs/data.c
++++ b/fs/f2fs/data.c
+@@ -157,7 +157,8 @@ static void f2fs_finish_read_bio(struct bio *bio, bool in_task)
+ 		}
+ 
+ 		if (folio_has_ffs(folio)) {
+-			struct f2fs_folio_state *ffs = folio->private;
++			struct f2fs_folio_state *ffs =
++				(struct f2fs_folio_state *)folio->private;
+ 
+ 			spin_lock_irqsave(&ffs->state_lock, flags);
+ 			ffs->read_pages_pending -= nr_pages;
+@@ -364,8 +365,6 @@ static void f2fs_write_end_io(struct bio *bio)
+ 			fscrypt_free_bounce_page(&io_folio->page);
+ 		}
+ 
+-		ffs = folio->private;
+-
+ #ifdef CONFIG_F2FS_FS_COMPRESSION
+ 		if (!folio_test_large(folio) &&
+ 		    f2fs_is_compressed_folio(folio)) {
+@@ -391,8 +390,10 @@ static void f2fs_write_end_io(struct bio *bio)
+ 		if (f2fs_in_warm_node_list(folio))
+ 			f2fs_del_fsync_node_entry(sbi, folio);
+ 
+-		if (folio_has_ffs(folio))
++		if (folio_has_ffs(folio)) {
++			ffs = (struct f2fs_folio_state *)folio->private;
+ 			finished = atomic_sub_and_test(nr_pages, &ffs->write_pages_pending);
++		}
+ 
+ 		while (nr_pages--)
+ 			dec_page_count(sbi, type);
+@@ -783,11 +784,12 @@ int f2fs_submit_page_bio(struct f2fs_io_info *fio)
+ 	f2fs_set_bio_crypt_ctx(bio, fio_folio->mapping->host,
+ 			fio_lblk, fio, GFP_NOIO);
+ 	bio_add_folio_nofail(bio, data_folio,
+-			     F2FS_BLK_TO_BYTES(fio->cnt ? fio->cnt : 1),
+-			     fio->idx << PAGE_SHIFT);
++				     F2FS_BLK_TO_BYTES(fio->cnt ? fio->cnt : 1),
++				     fio->idx << PAGE_SHIFT);
+ 
+ 	if (fio->io_wbc && !is_read_io(fio->op))
+-		wbc_account_cgroup_owner(fio->io_wbc, fio_folio, PAGE_SIZE);
++		wbc_account_cgroup_owner(fio->io_wbc, fio_folio,
++				F2FS_BLK_TO_BYTES(fio->cnt ? fio->cnt : 1));
+ 
+ 	inc_page_count(fio->sbi, is_read_io(fio->op) ?
+ 			__read_io_type(data_folio) : WB_DATA_TYPE(fio->folio, false));
+@@ -832,7 +834,8 @@ static bool io_is_mergeable(struct f2fs_sb_info *sbi, struct bio *bio,
+ }
+ 
+ static void add_bio_entry(struct f2fs_sb_info *sbi, struct bio *bio,
+-				struct folio *folio, enum temp_type temp)
++				struct folio *folio, size_t len, size_t offset,
++				enum temp_type temp)
+ {
+ 	struct f2fs_bio_info *io = sbi->write_io[DATA] + temp;
+ 	struct bio_entry *be;
+@@ -841,7 +844,7 @@ static void add_bio_entry(struct f2fs_sb_info *sbi, struct bio *bio,
+ 	be->bio = bio;
+ 	bio_get(bio);
+ 
+-	bio_add_folio_nofail(bio, folio, folio_size(folio), 0);
++	bio_add_folio_nofail(bio, folio, len, offset);
+ 
+ 	f2fs_down_write(&io->bio_list_lock);
+ 	list_add_tail(&be->list, &io->bio_list);
+@@ -860,6 +863,7 @@ static int add_ipu_page(struct f2fs_io_info *fio, struct bio **bio,
+ 	struct folio *fio_folio = fio->folio;
+ 	struct f2fs_sb_info *sbi = fio->sbi;
+ 	pgoff_t fio_lblk = fio_folio->index + fio->idx;
++	unsigned int fio_cnt = fio->cnt ? fio->cnt : 1;
+ 	enum temp_type temp;
+ 	bool found = false;
+ 	int ret = -EAGAIN;
+@@ -882,7 +886,9 @@ static int add_ipu_page(struct f2fs_io_info *fio, struct bio **bio,
+ 			if (f2fs_crypt_mergeable_bio(*bio,
+ 					fio_folio->mapping->host,
+ 					fio_lblk, fio) &&
+-			    bio_add_folio(*bio, folio, folio_size(folio), 0)) {
++			    bio_add_folio(*bio, folio,
++					F2FS_BLK_TO_BYTES(fio_cnt),
++					fio->idx << PAGE_SHIFT)) {
+ 				ret = 0;
+ 				break;
+ 			}
+@@ -984,7 +990,9 @@ int f2fs_merge_page_bio(struct f2fs_io_info *fio)
+ 		f2fs_set_bio_crypt_ctx(bio, folio->mapping->host,
+ 				fio_lblk, fio, GFP_NOIO);
+ 
+-		add_bio_entry(fio->sbi, bio, data_folio, fio->temp);
++		add_bio_entry(fio->sbi, bio, data_folio,
++				F2FS_BLK_TO_BYTES(fio->cnt ? fio->cnt : 1),
++				fio->idx << PAGE_SHIFT, fio->temp);
+ 	} else {
+ 		if (add_ipu_page(fio, &bio, data_folio))
+ 			goto alloc_new;
+@@ -995,7 +1003,7 @@ int f2fs_merge_page_bio(struct f2fs_io_info *fio)
+ 
+ 	inc_page_count(fio->sbi, WB_DATA_TYPE(folio, false));
+ 
+-	*fio->last_block = fio->new_blkaddr;
++	*fio->last_block = fio->new_blkaddr + (fio->cnt ? fio->cnt - 1 : 0);
+ 	*fio->bio = bio;
+ 
+ 	return 0;
+@@ -1173,19 +1181,31 @@ static struct bio *f2fs_grab_read_bio(struct inode *inode,
+ 
+ /* This can handle encryption stuffs */
+ static void f2fs_submit_page_read(struct inode *inode, struct fsverity_info *vi,
+-				  struct folio *folio, block_t blkaddr,
++				  struct folio *folio, pgoff_t index, block_t blkaddr,
+ 				  blk_opf_t op_flags, bool for_write)
+ {
+ 	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
+ 	struct bio *bio;
++	size_t offset = 0;
++
++	if (folio_has_ffs(folio)) {
++		struct f2fs_folio_state *ffs =
++			(struct f2fs_folio_state *)folio->private;
++		unsigned long flags;
++
++		offset = offset_in_folio(folio, (loff_t)index << PAGE_SHIFT);
++		spin_lock_irqsave(&ffs->state_lock, flags);
++		ffs->read_pages_pending++;
++		spin_unlock_irqrestore(&ffs->state_lock, flags);
++	}
+ 
+-	bio = f2fs_grab_read_bio(inode, vi, blkaddr, 1, op_flags, folio->index,
++	bio = f2fs_grab_read_bio(inode, vi, blkaddr, 1, op_flags, index,
+ 				 for_write);
+ 
+ 	/* wait for GCed page writeback via META_MAPPING */
+ 	f2fs_wait_on_block_writeback(inode, blkaddr);
+ 
+-	if (!bio_add_folio(bio, folio, PAGE_SIZE, 0))
++	if (!bio_add_folio(bio, folio, PAGE_SIZE, offset))
+ 		f2fs_bug_on(sbi, 1);
+ 
+ 	inc_page_count(sbi, F2FS_RD_DATA);
+@@ -1297,20 +1317,13 @@ struct folio *f2fs_get_read_data_folio(struct inode *inode, pgoff_t index,
+ 	struct dnode_of_data dn;
+ 	struct folio *folio;
+ 	int err;
+-retry:
++
+ 	folio = f2fs_grab_cache_folio(mapping, index, for_write);
+ 	if (IS_ERR(folio))
+ 		return folio;
+ 
+-	if (folio_test_large(folio)) {
+-		pgoff_t folio_index = mapping_align_index(mapping, index);
+-
+-		f2fs_folio_put(folio, true);
+-		invalidate_inode_pages2_range(mapping, folio_index,
+-				folio_index + folio_nr_pages(folio) - 1);
+-		f2fs_schedule_timeout(DEFAULT_SCHEDULE_TIMEOUT);
+-		goto retry;
+-	}
++	if (folio_test_large(folio))
++		ffs_find_or_alloc(folio);
+ 
+ 	if (f2fs_lookup_read_extent_cache_block(inode, index,
+ 						&dn.data_blkaddr)) {
+@@ -1345,7 +1358,7 @@ struct folio *f2fs_get_read_data_folio(struct inode *inode, pgoff_t index,
+ 		goto put_err;
+ 	}
+ got_it:
+-	if (folio_test_uptodate(folio)) {
++	if (ffs_test_blk_uptodate(folio, index)) {
+ 		folio_unlock(folio);
+ 		return folio;
+ 	}
+@@ -1358,15 +1371,18 @@ struct folio *f2fs_get_read_data_folio(struct inode *inode, pgoff_t index,
+ 	 * f2fs_init_inode_metadata.
+ 	 */
+ 	if (dn.data_blkaddr == NEW_ADDR) {
+-		folio_zero_segment(folio, 0, folio_size(folio));
+-		if (!folio_test_uptodate(folio))
+-			folio_mark_uptodate(folio);
++		size_t offset = offset_in_folio(folio,
++						(loff_t)index << PAGE_SHIFT);
++
++		folio_zero_segment(folio, offset, offset + PAGE_SIZE);
++		ffs_mark_subrange_uptodate(folio, offset, PAGE_SIZE);
+ 		folio_unlock(folio);
+ 		return folio;
+ 	}
+ 
+-	f2fs_submit_page_read(inode, f2fs_need_verity(inode, folio->index),
+-			      folio, dn.data_blkaddr, op_flags, for_write);
++	f2fs_submit_page_read(inode, f2fs_need_verity(inode, index),
++			      folio, index, dn.data_blkaddr,
++			      op_flags, for_write);
+ 	return folio;
+ 
+ put_err:
+@@ -1383,7 +1399,7 @@ struct folio *f2fs_find_data_folio(struct inode *inode, pgoff_t index,
+ 	folio = f2fs_filemap_get_folio(mapping, index, FGP_ACCESSED, 0);
+ 	if (IS_ERR(folio))
+ 		goto read;
+-	if (folio_test_uptodate(folio))
++	if (ffs_test_blk_uptodate(folio, index))
+ 		return folio;
+ 	f2fs_folio_put(folio, false);
+ 
+@@ -1392,11 +1408,11 @@ struct folio *f2fs_find_data_folio(struct inode *inode, pgoff_t index,
+ 	if (IS_ERR(folio))
+ 		return folio;
+ 
+-	if (folio_test_uptodate(folio))
++	if (ffs_test_blk_uptodate(folio, index))
+ 		return folio;
+ 
+ 	folio_wait_locked(folio);
+-	if (unlikely(!folio_test_uptodate(folio))) {
++	if (unlikely(!ffs_test_blk_uptodate(folio, index))) {
+ 		f2fs_folio_put(folio, false);
+ 		return ERR_PTR(-EIO);
+ 	}
+@@ -1420,7 +1436,8 @@ struct folio *f2fs_get_lock_data_folio(struct inode *inode, pgoff_t index,
+ 
+ 	/* wait for read completion */
+ 	folio_lock(folio);
+-	if (unlikely(folio->mapping != mapping || !folio_test_uptodate(folio))) {
++	if (unlikely(folio->mapping != mapping ||
++				!ffs_test_blk_uptodate(folio, index))) {
+ 		f2fs_folio_put(folio, true);
+ 		return ERR_PTR(-EIO);
+ 	}
+@@ -2475,15 +2492,32 @@ int f2fs_read_multi_pages(struct compress_ctx *cc, struct bio **bio_ret,
+ 
+ static struct f2fs_folio_state *ffs_find_or_alloc(struct folio *folio)
+ {
+-	struct f2fs_folio_state *ffs = folio->private;
++	struct f2fs_folio_state *ffs;
++	unsigned int nr_subpages = folio_nr_pages(folio);
++	unsigned long private_flags = 0;
++
++	f2fs_bug_on(F2FS_F_SB(folio), !folio_test_large(folio));
+ 
+-	if (ffs)
+-		return ffs;
++	if (folio_has_ffs(folio))
++		return (struct f2fs_folio_state *)folio->private;
+ 
+-	ffs = f2fs_kmem_cache_alloc(ffs_entry_slab,
+-			GFP_NOIO | __GFP_ZERO, true, NULL);
++	if (folio_test_private(folio) && folio_test_f2fs_nonpointer(folio))
++		private_flags = (unsigned long)folio->private;
++
++	ffs = kzalloc(struct_size(ffs, state, BITS_TO_LONGS(2 * nr_subpages)),
++			GFP_NOIO | __GFP_NOFAIL);
++	if (!ffs)
++		return NULL;
+ 
+ 	spin_lock_init(&ffs->state_lock);
++	ffs->private_flags = private_flags;
++	if (folio_test_uptodate(folio))
++		bitmap_set(ffs->state, 0, nr_subpages);
++	if (folio_test_dirty(folio))
++		bitmap_set(ffs->state, nr_subpages, nr_subpages);
++
++	if (folio_test_private(folio))
++		folio_detach_private(folio);
+ 	folio_attach_private(folio, ffs);
+ 	return ffs;
+ }
+@@ -2492,7 +2526,7 @@ static void ffs_detach_free(struct folio *folio)
+ {
+ 	struct f2fs_folio_state *ffs;
+ 
+-	if (!folio_test_large(folio)) {
++	if (!folio_has_ffs(folio)) {
+ 		folio_detach_private(folio);
+ 		return;
+ 	}
+@@ -2502,19 +2536,38 @@ static void ffs_detach_free(struct folio *folio)
+ 		return;
+ 
+ 	WARN_ON_ONCE(ffs->read_pages_pending != 0);
+-	kmem_cache_free(ffs_entry_slab, ffs);
++	WARN_ON_ONCE(atomic_read(&ffs->write_pages_pending));
++	kfree(ffs);
++}
+ 
+ static inline unsigned int ffs_nr_subpages(const struct folio *folio)
+ {
+ 	return folio_size(folio) >> PAGE_SHIFT;
+ }
+ 
++static bool ffs_test_blk_uptodate(const struct folio *folio, pgoff_t index)
++{
++	struct f2fs_folio_state *ffs;
++	size_t offset;
++	unsigned int idx;
++
++	if (!folio_has_ffs(folio))
++		return folio_test_uptodate(folio);
++
++	ffs = (struct f2fs_folio_state *)folio->private;
++	offset = offset_in_folio(folio, (loff_t)index << PAGE_SHIFT);
++	idx = offset >> PAGE_SHIFT;
++	if (idx >= folio_nr_pages(folio))
++		return false;
++	return test_bit(idx, ffs->state);
++}
++
+ static inline bool ffs_subpage_is_uptodate(struct f2fs_folio_state *ffs,
+ 					 const struct folio *folio, size_t offset)
+ {
+ 	unsigned int idx = offset >> PAGE_SHIFT;
+ 
+-	if (!ffs)
++	if (!ffs || idx >= folio_nr_pages(folio))
+ 		return false;
+ 
+ 	return test_bit(idx, ffs->state);
+@@ -2522,15 +2575,16 @@ static inline bool ffs_subpage_is_uptodate(struct f2fs_folio_state *ffs,
+ 
+ static inline void ffs_mark_subrange_uptodate(struct folio *folio, size_t offset, size_t len)
+ {
+-	struct f2fs_folio_state *ffs = folio->private;
++	struct f2fs_folio_state *ffs;
+ 	unsigned int nr_subpages = ffs_nr_subpages(folio);
+ 	unsigned int start, end;
+ 
+-	if (!ffs) {
++	if (!folio_has_ffs(folio)) {
+ 		folio_mark_uptodate(folio);
+ 		return;
+ 	}
+ 
++	ffs = (struct f2fs_folio_state *)folio->private;
+ 	start = offset >> PAGE_SHIFT;
+ 	end = (offset + len + PAGE_SIZE - 1) >> PAGE_SHIFT;
+ 	end = min(end, nr_subpages);
+@@ -2540,6 +2594,24 @@ static inline void ffs_mark_subrange_uptodate(struct folio *folio, size_t offset
+ 		folio_mark_uptodate(folio);
+ }
+ 
++bool ffs_test_blk_dirty(const struct folio *folio, pgoff_t index)
++{
++	struct f2fs_folio_state *ffs;
++	size_t offset;
++	unsigned int idx, nr_subpages;
++
++	if (!folio_has_ffs(folio))
++		return folio_test_dirty(folio);
++
++	ffs = (struct f2fs_folio_state *)folio->private;
++	offset = offset_in_folio(folio, (loff_t)index << PAGE_SHIFT);
++	idx = offset >> PAGE_SHIFT;
++	nr_subpages = folio_nr_pages(folio);
++	if (idx >= nr_subpages)
++		return false;
++	return test_bit(nr_subpages + idx, ffs->state);
++}
++
+ static inline unsigned int ffs_next_dirty_subpage(
+ 			struct f2fs_folio_state *ffs, const struct folio *folio,
+ 			unsigned int start, unsigned int end)
+@@ -2561,9 +2633,9 @@ static inline unsigned int ffs_next_clean_subpage(
+ }
+ 
+ static unsigned int ffs_find_dirty_range(struct folio *folio,
+-			u64 *range_start, u64 range_end)
++				u64 *range_start, u64 range_end)
+ {
+-	struct f2fs_folio_state *ffs = folio->private;
++	struct f2fs_folio_state *ffs;
+ 	unsigned int start, end, nr_pages;
+ 
+ 	if (*range_start >= range_end)
+@@ -2572,6 +2644,7 @@ static unsigned int ffs_find_dirty_range(struct folio *folio,
+ 	if (!folio_has_ffs(folio))
+ 		return range_end - *range_start;
+ 
++	ffs = (struct f2fs_folio_state *)folio->private;
+ 	start = offset_in_folio(folio, *range_start) >> PAGE_SHIFT;
+ 	end = DIV_ROUND_UP(min_not_zero(offset_in_folio(folio, range_end),
+ 					folio_size(folio)),
+@@ -2593,7 +2666,7 @@ static unsigned int ffs_find_dirty_range(struct folio *folio,
+ void ffs_mark_subrange_dirty(struct folio *folio, size_t offset,
+ 			     size_t len)
+ {
+-	struct f2fs_folio_state *ffs = folio->private;
++	struct f2fs_folio_state *ffs;
+ 	unsigned int nr_subpages = ffs_nr_subpages(folio);
+ 	unsigned int start, end;
+ 	unsigned long flags;
+@@ -2601,6 +2674,7 @@ void ffs_mark_subrange_dirty(struct folio *folio, size_t offset,
+ 	if (!folio_has_ffs(folio))
+ 		return;
+ 
++	ffs = (struct f2fs_folio_state *)folio->private;
+ 	start = offset >> PAGE_SHIFT;
+ 	end = (offset + len + PAGE_SIZE - 1) >> PAGE_SHIFT;
+ 	end = min(end, nr_subpages);
+@@ -2613,7 +2687,7 @@ void ffs_mark_subrange_dirty(struct folio *folio, size_t offset,
+ void ffs_clear_subrange_dirty(struct folio *folio, size_t offset,
+ 			      size_t len)
+ {
+-	struct f2fs_folio_state *ffs = folio->private;
++	struct f2fs_folio_state *ffs;
+ 	unsigned int nr_subpages = ffs_nr_subpages(folio);
+ 	unsigned int start, end;
+ 	unsigned long flags;
+@@ -2621,13 +2695,40 @@ void ffs_clear_subrange_dirty(struct folio *folio, size_t offset,
+ 	if (!folio_has_ffs(folio))
+ 		return;
+ 
++	ffs = (struct f2fs_folio_state *)folio->private;
++	start = offset >> PAGE_SHIFT;
++	end = (offset + len + PAGE_SIZE - 1) >> PAGE_SHIFT;
++	end = min(end, nr_subpages);
++
++	spin_lock_irqsave(&ffs->state_lock, flags);
++	bitmap_clear(ffs->state, nr_subpages + start, end - start);
++	spin_unlock_irqrestore(&ffs->state_lock, flags);
++}
++
++bool ffs_clear_subrange_dirty_and_test(struct folio *folio, size_t offset,
++				       size_t len)
++{
++	struct f2fs_folio_state *ffs;
++	unsigned int nr_subpages = ffs_nr_subpages(folio);
++	unsigned int start, end;
++	unsigned long flags;
++	bool dirty;
++
++	if (!folio_has_ffs(folio))
++		return false;
++
++	ffs = (struct f2fs_folio_state *)folio->private;
+ 	start = offset >> PAGE_SHIFT;
+ 	end = (offset + len + PAGE_SIZE - 1) >> PAGE_SHIFT;
+ 	end = min(end, nr_subpages);
+ 
+ 	spin_lock_irqsave(&ffs->state_lock, flags);
+ 	bitmap_clear(ffs->state, nr_subpages + start, end - start);
++	dirty = find_next_bit(ffs->state, 2 * nr_subpages, nr_subpages) <
++		2 * nr_subpages;
+ 	spin_unlock_irqrestore(&ffs->state_lock, flags);
++
++	return dirty;
+ }
+ 
+ static bool f2fs_find_next_need_read_block(struct f2fs_folio_state *ffs,
+@@ -2677,6 +2778,7 @@ static int prepare_large_folio_atomic_write_begin(struct inode *inode,
+ 	sector_t sector;
+ 	struct block_device *bdev;
+ 	struct bio *bio;
++	unsigned int orig_order;
+ 	bool need_balance = false;
+ 
+ 	len = min_t(unsigned int, len, folio_size(folio) - ori_off);
+@@ -2720,10 +2822,12 @@ static int prepare_large_folio_atomic_write_begin(struct inode *inode,
+ 
+ 	if (need_balance && !IS_NOQUOTA(inode) &&
+ 			has_not_enough_free_secs(sbi, 0, 0)) {
++		orig_order = folio_order(folio);
+ 		folio_unlock(folio);
+ 		f2fs_balance_fs(sbi, true);
+ 		folio_lock(folio);
+-		if (unlikely(folio->mapping != mapping))
++		if (unlikely(folio->mapping != mapping ||
++			     folio_order(folio) != orig_order))
+ 			return -EAGAIN;
+ 	}
+ 
+@@ -3541,7 +3645,7 @@ static int f2fs_write_single_data_folio(struct folio *folio, int *submitted,
+ 				folio_test_f2fs_atomic(folio);
+ 	struct inode *dn_inode = atomic_commit ?
+ 				F2FS_I(inode)->cow_inode : inode;
+-	struct f2fs_folio_state *ffs = folio->private;
++	struct f2fs_folio_state *ffs = NULL;
+ 	u64 pos = folio_pos(folio);
+ 	pgoff_t folio_start_idx;
+ 	pgoff_t folio_end_idx;
+@@ -3576,8 +3680,10 @@ static int f2fs_write_single_data_folio(struct folio *folio, int *submitted,
+ 			.last_block = last_block_ptr
+ 		};
+ 
+-		if (folio_has_ffs(folio))
++		if (folio_has_ffs(folio)) {
++			ffs = (struct f2fs_folio_state *)folio->private;
+ 			atomic_add(1, &ffs->write_pages_pending);
++		}
+ 
+ 		set_new_dnode(&dn, dn_inode, NULL, NULL, 0);
+ 
+@@ -3655,8 +3761,11 @@ static int f2fs_write_single_data_folio(struct folio *folio, int *submitted,
+ rollback_this_page:
+ 		f2fs_put_dnode(&dn);
+ 
+-		if (folio_has_ffs(folio))
++		if (folio_has_ffs(folio)) {
++			if (!ffs)
++				ffs = (struct f2fs_folio_state *)folio->private;
+ 			atomic_sub_and_test(1, &ffs->write_pages_pending);
++		}
+ 		break;
+ 	}
+ 
+@@ -3937,11 +4046,12 @@ static int f2fs_write_cache_folios(struct address_space *mapping,
+ 
+ 		folio_start_writeback(folio);
+ 
+-		ffs = folio->private;
+ 		if (i_blocks_per_folio(inode, folio) > 1) {
+-			if (!ffs) {
++			if (!folio_has_ffs(folio)) {
+ 				ffs = ffs_find_or_alloc(folio);
+ 				ffs_mark_subrange_dirty(folio, 0, end_pos - pos);
++			} else {
++				ffs = (struct f2fs_folio_state *)folio->private;
+ 			}
+ 			if (folio_has_ffs(folio) && !wb_bias_added) {
+ 				WARN_ON_ONCE(atomic_read(&ffs->write_pages_pending) != 0);
+@@ -4762,10 +4872,10 @@ static int f2fs_write_begin(const struct kiocb *iocb,
+ 			err = -EFSCORRUPTED;
+ 			goto put_folio;
+ 		}
+-		f2fs_submit_page_read(use_cow ? F2FS_I(inode)->cow_inode :
+-						inode,
+-				      NULL, /* can't write to fsverity files */
+-				      folio, blkaddr, 0, true);
++		f2fs_submit_page_read(use_cow ?
++				F2FS_I(inode)->cow_inode : inode,
++				NULL, /* can't write to fsverity files */
++				folio, folio->index, blkaddr, 0, true);
+ 
+ 		folio_lock(folio);
+ 		if (unlikely(folio->mapping != mapping)) {
+diff --git a/fs/f2fs/f2fs.h b/fs/f2fs/f2fs.h
+index c08df20b71ce..0244276618b7 100644
+--- a/fs/f2fs/f2fs.h
++++ b/fs/f2fs/f2fs.h
+@@ -2062,7 +2062,10 @@ struct f2fs_folio_state {
+ 
+ static inline bool folio_has_ffs(const struct folio *folio)
+ {
+-	return folio_test_large(folio) && folio->private;
++	unsigned long private = (unsigned long)folio->private;
++
++	return folio_test_large(folio) && private &&
++		!(private & BIT(PAGE_PRIVATE_NOT_POINTER));
+ }
+ 
+ /* Definitions to access f2fs_sb_info */
+@@ -2639,7 +2642,8 @@ static inline bool folio_test_f2fs_##name(const struct folio *folio)	\
+ 	unsigned long v = (1UL << PAGE_PRIVATE_NOT_POINTER) |		\
+ 			     (1UL << PAGE_PRIVATE_##flagname);		\
+ 	if (folio_has_ffs(folio)) {					\
+-		struct f2fs_folio_state *ffs = folio->private;		\
++		struct f2fs_folio_state *ffs =				\
++			(struct f2fs_folio_state *)folio->private;	\
+ 		priv = ffs->private_flags;				\
+ 	} else {							\
+ 		priv = (unsigned long)folio->private;			\
+@@ -2659,7 +2663,8 @@ static inline void folio_set_f2fs_##name(struct folio *folio)		\
+ 	unsigned long v = (1UL << PAGE_PRIVATE_NOT_POINTER) |		\
+ 			     (1UL << PAGE_PRIVATE_##flagname);		\
+ 	if (folio_has_ffs(folio)) {					\
+-		struct f2fs_folio_state *ffs = folio->private;		\
++		struct f2fs_folio_state *ffs =				\
++			(struct f2fs_folio_state *)folio->private;	\
+ 		ffs->private_flags |= v;				\
+ 	} else if (!folio->private)					\
+ 		folio_attach_private(folio, (void *)v);			\
+@@ -2680,7 +2685,8 @@ static inline void set_page_private_##name(struct page *page) \
+ static inline void folio_clear_f2fs_##name(struct folio *folio)		\
+ {									\
+ 	if (folio_has_ffs(folio)) {					\
+-		struct f2fs_folio_state *ffs = folio->private;		\
++		struct f2fs_folio_state *ffs =				\
++			(struct f2fs_folio_state *)folio->private;	\
+ 		ffs->private_flags &= ~(1UL << PAGE_PRIVATE_##flagname); \
+ 	} else {							\
+ 		unsigned long v = (unsigned long)folio->private;	\
+@@ -2719,7 +2725,8 @@ static inline unsigned long folio_get_f2fs_data(struct folio *folio)
+ 	unsigned long data;
+ 
+ 	if (folio_has_ffs(folio)) {
+-		struct f2fs_folio_state *ffs = folio->private;
++		struct f2fs_folio_state *ffs =
++			(struct f2fs_folio_state *)folio->private;
+ 
+ 		data = ffs->private_flags;
+ 	} else {
+@@ -2736,7 +2743,8 @@ static inline void folio_set_f2fs_data(struct folio *folio, unsigned long data)
+ 	data = (1UL << PAGE_PRIVATE_NOT_POINTER) | (data << PAGE_PRIVATE_MAX);
+ 
+ 	if (folio_has_ffs(folio)) {
+-		struct f2fs_folio_state *ffs = folio->private;
++		struct f2fs_folio_state *ffs =
++			(struct f2fs_folio_state *)folio->private;
+ 
+ 		ffs->private_flags |= data;
+ 	} else if (!folio_test_private(folio)) {
+@@ -4228,12 +4236,13 @@ bool f2fs_should_update_outplace(struct inode *inode, struct f2fs_io_info *fio);
+ int f2fs_write_single_data_page(struct folio *folio, int *submitted,
+ 				struct bio **bio, sector_t *last_block,
+ 				struct writeback_control *wbc,
+-				enum iostat_type io_type,
+-				int compr_blocks, bool allow_balance);
++					enum iostat_type io_type,
++					int compr_blocks, bool allow_balance);
+ struct f2fs_folio_state *ffs_find_or_alloc(struct folio *folio);
+-unsigned int ffs_find_dirty_range(struct folio *folio,
+-			u64 *range_start, u64 range_end);
++bool ffs_test_blk_dirty(const struct folio *folio, pgoff_t index);
+ void ffs_mark_subrange_dirty(struct folio *folio, size_t offset, size_t len);
++bool ffs_clear_subrange_dirty_and_test(struct folio *folio, size_t offset,
++				       size_t len);
+ void ffs_clear_subrange_dirty(struct folio *folio, size_t offset, size_t len);
+ void f2fs_write_failed(struct inode *inode, loff_t to);
+ void f2fs_invalidate_folio(struct folio *folio, size_t offset, size_t length);
+@@ -5101,11 +5110,29 @@ static inline bool f2fs_inode_may_use_large_folio(struct inode *inode)
+ 	if (f2fs_compressed_file(inode))
+ 		return false;
+ 
+-	if(f2fs_quota_file(F2FS_I_SB(inode), inode->i_ino))
++	if (fsverity_active(inode))
++		return false;
++
++	if (file_is_verity(inode))
++		return false;
++
++	if (f2fs_quota_file(F2FS_I_SB(inode), inode->i_ino))
+ 		return false;
+ 	return true;
+ }
+ 
++static inline void f2fs_set_inode_mapping_order(struct inode *inode)
++{
++	unsigned int max_order;
++
++	if (!f2fs_inode_may_use_large_folio(inode))
++		return;
++
++	max_order = min_t(unsigned int, 4,
++			  READ_ONCE(F2FS_I_SB(inode)->max_folio_order_cap));
++	mapping_set_folio_order_range(inode->i_mapping, 0, max_order);
++}
++
+ static inline bool f2fs_block_unit_discard(struct f2fs_sb_info *sbi)
+ {
+ 	return F2FS_OPTION(sbi).discard_unit == DISCARD_UNIT_BLOCK;
+diff --git a/fs/f2fs/file.c b/fs/f2fs/file.c
+index a6cda4e81237..1021491ce9ff 100644
+--- a/fs/f2fs/file.c
++++ b/fs/f2fs/file.c
+@@ -82,19 +82,13 @@ static vm_fault_t f2fs_vm_page_mkwrite(struct vm_fault *vmf)
+ 	vm_fault_t ret;
+ 	pgoff_t pidx = folio->index + folio_page_idx(folio, vmf->page);
+ 	loff_t pos = (loff_t)pidx << PAGE_SHIFT;
+-	size_t off_in_folio = (size_t)(pidx - folio->index) << PAGE_SHIFT;
++	loff_t isize;
++	loff_t folio_start;
++	loff_t valid_end;
++	size_t dirty_len;
+ 
+-	/*
+-	 * We only support large folio on the read case.
+-	 * Don't make any dirty pages.
+-	 */
+-	if (unlikely(IS_IMMUTABLE(inode)) ||
+-	    mapping_large_folio_support(inode->i_mapping)) {
+-		f2fs_err(sbi, "Not expected: immutable: %d large_folio: %d",
+-				IS_IMMUTABLE(inode),
+-				mapping_large_folio_support(inode->i_mapping));
++	if (unlikely(IS_IMMUTABLE(inode)))
+ 		return VM_FAULT_SIGBUS;
+-	}
+ 
+ 	if (is_inode_flag_set(inode, FI_COMPRESS_RELEASED)) {
+ 		err = -EIO;
+@@ -117,12 +111,12 @@ static vm_fault_t f2fs_vm_page_mkwrite(struct vm_fault *vmf)
+ 
+ #ifdef CONFIG_F2FS_FS_COMPRESSION
+ 	if (f2fs_compressed_file(inode)) {
+-		int ret = f2fs_is_compressed_cluster(inode, pidx);
++		int retc = f2fs_is_compressed_cluster(inode, pidx);
+ 
+-		if (ret < 0) {
+-			err = ret;
++		if (retc < 0) {
++			err = retc;
+ 			goto out;
+-		} else if (ret) {
++		} else if (retc) {
+ 			need_alloc = false;
+ 		}
+ 	}
+@@ -135,14 +129,17 @@ static vm_fault_t f2fs_vm_page_mkwrite(struct vm_fault *vmf)
+ 
+ 	f2fs_bug_on(sbi, f2fs_has_inline_data(inode));
+ 
+-	f2fs_zero_post_eof_page(inode, (loff_t)(pidx + 1) << PAGE_SHIFT, true);
+-
+ 	file_update_time(vmf->vma->vm_file);
+ 	filemap_invalidate_lock_shared(inode->i_mapping);
+ 
+ 	folio_lock(folio);
++	isize = i_size_read(inode);
++	folio_start = folio_pos(folio);
++	valid_end = min_t(loff_t, folio_start + folio_size(folio), isize);
++	dirty_len = valid_end > folio_start ? valid_end - folio_start : 0;
++
+ 	if (unlikely(folio->mapping != inode->i_mapping ||
+-			folio_pos(folio) > i_size_read(inode) ||
++			pos >= isize ||
+ 			!folio_test_uptodate(folio))) {
+ 		folio_unlock(folio);
+ 		err = -EFAULT;
+@@ -152,7 +149,17 @@ static vm_fault_t f2fs_vm_page_mkwrite(struct vm_fault *vmf)
+ 	set_new_dnode(&dn, inode, NULL, NULL, 0);
+ 	if (need_alloc) {
+ 		/* block allocation */
+-		err = f2fs_get_block_locked(&dn, pidx);
++		if (folio_test_large(folio)) {
++			pgoff_t i, nr = DIV_ROUND_UP(dirty_len, PAGE_SIZE);
++
++			for (i = 0; i < nr; i++) {
++				err = f2fs_get_block_locked(&dn, folio->index + i);
++				if (err)
++					break;
++			}
++		} else {
++			err = f2fs_get_block_locked(&dn, pidx);
++		}
+ 	} else {
+ 		err = f2fs_get_dnode_of_data(&dn, pidx, LOOKUP_NODE);
+ 		f2fs_put_dnode(&dn);
+@@ -171,17 +178,18 @@ static vm_fault_t f2fs_vm_page_mkwrite(struct vm_fault *vmf)
+ 	/* wait for GCed page writeback via META_MAPPING */
+ 	f2fs_wait_on_block_writeback(inode, dn.data_blkaddr);
+ 
+-	if (pos + PAGE_SIZE > i_size_read(inode)) {
+-		loff_t isize = i_size_read(inode);
+-		size_t in_page = (isize > pos) ? (size_t)(isize - pos) : 0;
++	if (folio_start + folio_size(folio) > isize) {
++		size_t offset = offset_in_folio(folio, isize);
+ 
+-		folio_zero_segment(folio, off_in_folio + in_page,
+-				off_in_folio + PAGE_SIZE);
++		folio_zero_segment(folio, offset, folio_size(folio));
+ 	}
+ 
+-	ffs_mark_subrange_dirty(folio, off_in_folio, PAGE_SIZE);
++	if (folio_test_large(folio)) {
++		if (!folio_has_ffs(folio))
++			ffs_find_or_alloc(folio);
++		ffs_mark_subrange_dirty(folio, 0, dirty_len);
++	}
+ 	folio_mark_dirty(folio);
+-
+ 	f2fs_update_iostat(sbi, inode, APP_MAPPED_IO, F2FS_BLKSIZE);
+ 	f2fs_update_time(sbi, REQ_TIME);
+ 
+diff --git a/fs/f2fs/inode.c b/fs/f2fs/inode.c
+index c6dcda447882..cf5fefde6ef5 100644
+--- a/fs/f2fs/inode.c
++++ b/fs/f2fs/inode.c
+@@ -620,9 +620,7 @@ struct inode *f2fs_iget(struct super_block *sb, unsigned long ino)
+ 		inode->i_op = &f2fs_file_inode_operations;
+ 		inode->i_fop = &f2fs_file_operations;
+ 		inode->i_mapping->a_ops = &f2fs_dblock_aops;
+-		if (IS_IMMUTABLE(inode) && !f2fs_compressed_file(inode) &&
+-		    !f2fs_quota_file(sbi, inode->i_ino))
+-			mapping_set_folio_min_order(inode->i_mapping, 0);
++		f2fs_set_inode_mapping_order(inode);
+ 	} else if (S_ISDIR(inode->i_mode)) {
+ 		inode->i_op = &f2fs_dir_inode_operations;
+ 		inode->i_fop = &f2fs_dir_operations;
+diff --git a/fs/f2fs/namei.c b/fs/f2fs/namei.c
+index cac03b8e91a1..4e702974ecf2 100644
+--- a/fs/f2fs/namei.c
++++ b/fs/f2fs/namei.c
+@@ -342,6 +342,7 @@ static struct inode *f2fs_new_inode(struct mnt_idmap *idmap,
+ 
+ 	f2fs_init_extent_tree(inode);
+ 
++	f2fs_set_inode_mapping_order(inode);
+ 	trace_f2fs_new_inode(inode, 0);
+ 	return inode;
+ 
+-- 
+2.43.0
+

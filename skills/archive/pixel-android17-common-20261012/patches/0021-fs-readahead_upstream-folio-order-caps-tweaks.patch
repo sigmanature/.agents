@@ -1,0 +1,182 @@
+From fb0690c70f4abb505766df32e6255b50a057e643 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Mon, 12 Oct 2026 10:52:12 +0800
+Subject: [PATCH 21/23] =?UTF-8?q?fs:=20=E6=94=B6=E5=B0=BE=20readahead=5Fup?=
+ =?UTF-8?q?stream=20=E9=97=A8=E6=8E=A7=E4=B8=8E=20folio=20order=20caps?=
+ =?UTF-8?q?=EF=BC=88=E6=BA=90=E5=B7=A5=E4=BD=9C=E5=8C=BA=20tweaks=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- f2fs/ext4: readahead_upstream=1 时保持上游策略（f2fs order-0；ext4 0..natural max）
+- f2fs/ext4: min_folio_order_cap 默认 2→0；caps 增加 core_param（内核命令行可设）
+- f2fs/data.c: 移除 wb_large/wb_bits pr_debug 埋点
+
+Change-Id: I3f07766a01bc0f21c83fd66de76fa5a0b24a8dc2
+---
+ fs/ext4/ext4.h  |  1 +
+ fs/ext4/inode.c | 10 ++++++++++
+ fs/ext4/sysfs.c | 12 +++++++++++-
+ fs/f2fs/data.c  | 20 --------------------
+ fs/f2fs/f2fs.h  |  5 +++++
+ fs/f2fs/sysfs.c | 12 +++++++++++-
+ 6 files changed, 38 insertions(+), 22 deletions(-)
+
+diff --git a/fs/ext4/ext4.h b/fs/ext4/ext4.h
+index c1bbf5aa9e33..92201ecfc502 100644
+--- a/fs/ext4/ext4.h
++++ b/fs/ext4/ext4.h
+@@ -18,6 +18,7 @@
+ #define _EXT4_H
+ 
+ extern unsigned int fs_disable_large_folio;
++extern unsigned int readahead_upstream;
+ 
+ #include <linux/refcount.h>
+ #include <linux/types.h>
+diff --git a/fs/ext4/inode.c b/fs/ext4/inode.c
+index ac0f86b5d435..1ff322f523b5 100644
+--- a/fs/ext4/inode.c
++++ b/fs/ext4/inode.c
+@@ -5234,6 +5234,16 @@ void ext4_set_inode_mapping_order(struct inode *inode)
+ 	if (!ext4_should_enable_large_folio(inode))
+ 		return;
+ 
++	/*
++	 * Upstream baseline: ignore the local order-cap sysfs nodes and use the
++	 * upstream policy (minimum order 0, up to ext4's natural maximum).
++	 */
++	if (readahead_upstream) {
++		mapping_set_folio_order_range(inode->i_mapping, 0,
++					      EXT4_MAX_PAGECACHE_ORDER(inode));
++		return;
++	}
++
+ 	min_order = READ_ONCE(EXT4_SB(inode->i_sb)->s_min_folio_order_cap);
+ 	max_order = min_t(unsigned int, EXT4_MAX_PAGECACHE_ORDER(inode),
+ 			  READ_ONCE(EXT4_SB(inode->i_sb)->s_max_folio_order_cap));
+diff --git a/fs/ext4/sysfs.c b/fs/ext4/sysfs.c
+index 7942faf1ff35..4a246fd112f6 100644
+--- a/fs/ext4/sysfs.c
++++ b/fs/ext4/sysfs.c
+@@ -16,6 +16,7 @@
+ #include <linux/part_stat.h>
+ #include <linux/kobject.h>
+ #include <linux/sysfs.h>
++#include <linux/moduleparam.h>
+ 
+ #include "ext4.h"
+ #include "ext4_jbd2.h"
+@@ -101,8 +102,17 @@ static ssize_t inode_readahead_blks_store(struct ext4_sb_info *sbi,
+ 	return count;
+ }
+ 
+-unsigned int ext4_min_folio_order_cap = 2;
++unsigned int ext4_min_folio_order_cap = 0;
+ unsigned int ext4_max_folio_order_cap = 2;
++/*
++ * Boot-time defaults (kernel cmdline, e.g. ext4_min_folio_order_cap=2):
++ * the per-sb caps are copied at mount and the mapping order range is
++ * fixed when an inode is set up, so a runtime sysfs write only affects
++ * inodes created afterwards.  Setting them on the cmdline makes the caps
++ * apply to every inode from the first mount.
++ */
++core_param(ext4_min_folio_order_cap, ext4_min_folio_order_cap, uint, 0444);
++core_param(ext4_max_folio_order_cap, ext4_max_folio_order_cap, uint, 0444);
+ 
+ static void ext4_apply_global_folio_order_caps(struct super_block *sb, void *arg)
+ {
+diff --git a/fs/f2fs/data.c b/fs/f2fs/data.c
+index c58d4a3f618d..578037b4dec2 100644
+--- a/fs/f2fs/data.c
++++ b/fs/f2fs/data.c
+@@ -3887,32 +3887,12 @@ static int f2fs_write_cache_folios(struct address_space *mapping,
+ 		folio_start_writeback(folio);
+ 
+ 		if (folio_test_large(folio)) {
+-			unsigned int nr_subpages = folio_nr_pages(folio);
+-			unsigned int uptodate_cnt = 0;
+-			unsigned int dirty_cnt = 0;
+-			unsigned int j;
+-
+ 			if (!folio_has_ffs(folio)) {
+ 				ffs = ffs_find_or_alloc(folio);
+ 				ffs_mark_subrange_dirty(folio, 0, end_pos - pos);
+ 			} else {
+ 				ffs = (struct f2fs_folio_state *)folio->private;
+ 			}
+-			for (j = 0; j < nr_subpages; j++) {
+-				uptodate_cnt += test_bit(j, ffs->state);
+-				dirty_cnt += test_bit(nr_subpages + j, ffs->state);
+-			}
+-			pr_debug("%s: wb_large ino=%llu folio_idx=%llu pos=%llu end_pos=%llu nr_subpages=%lu has_ffs=%d folio_dirty=%d folio_uptodate=%d pending=%d write_pending=%d\n",
+-				 __func__, (unsigned long long)inode->i_ino,
+-				 (unsigned long long)folio->index, pos, end_pos,
+-				 (unsigned long)folio_nr_pages(folio), folio_has_ffs(folio),
+-				 folio_test_dirty(folio), folio_test_uptodate(folio),
+-				 ffs->read_pages_pending,
+-				 atomic_read(&ffs->write_pages_pending));
+-			pr_debug("%s: wb_bits ino=%llu folio_idx=%llu uptodate_cnt=%u dirty_cnt=%u\n",
+-				 __func__, (unsigned long long)inode->i_ino,
+-				 (unsigned long long)folio->index,
+-				 uptodate_cnt, dirty_cnt);
+ 			if (folio_has_ffs(folio) && !wb_bias_added) {
+ 				WARN_ON_ONCE(atomic_read(&ffs->write_pages_pending) != 0);
+ 				atomic_inc(&ffs->write_pages_pending);
+diff --git a/fs/f2fs/f2fs.h b/fs/f2fs/f2fs.h
+index a453480b1589..2b2ad0a9dfe4 100644
+--- a/fs/f2fs/f2fs.h
++++ b/fs/f2fs/f2fs.h
+@@ -9,6 +9,7 @@
+ #define _LINUX_F2FS_H
+ 
+ extern unsigned int fs_disable_large_folio;
++extern unsigned int readahead_upstream;
+ 
+ #include <linux/uio.h>
+ #include <linux/types.h>
+@@ -5140,6 +5141,10 @@ static inline void f2fs_set_inode_mapping_order(struct inode *inode)
+ 	if (fs_disable_large_folio)
+ 		return;
+ 
++	/* Upstream f2fs has no large folio support: stay order-0. */
++	if (readahead_upstream)
++		return;
++
+ 	if (!f2fs_inode_may_use_large_folio(inode))
+ 		return;
+ 
+diff --git a/fs/f2fs/sysfs.c b/fs/f2fs/sysfs.c
+index 23fcd8244ffb..4cbfdab2520e 100644
+--- a/fs/f2fs/sysfs.c
++++ b/fs/f2fs/sysfs.c
+@@ -14,6 +14,7 @@
+ #include <linux/ioprio.h>
+ #include <linux/kobject.h>
+ #include <linux/sysfs.h>
++#include <linux/moduleparam.h>
+ 
+ #include "f2fs.h"
+ #include "segment.h"
+@@ -186,8 +187,17 @@ static ssize_t atgc_enabled_show(struct f2fs_attr *a,
+ 	return sysfs_emit(buf, "%d\n", sbi->am.atgc_enabled ? 1 : 0);
+ }
+ 
+-u32 f2fs_min_folio_order_cap = 2;
++u32 f2fs_min_folio_order_cap = 0;
+ u32 f2fs_max_folio_order_cap = 2;
++/*
++ * Boot-time defaults (kernel cmdline, e.g. f2fs_min_folio_order_cap=2):
++ * the per-sb caps are copied at mount and the mapping order range is
++ * fixed when an inode is set up, so a runtime sysfs write only affects
++ * inodes created afterwards.  Setting them on the cmdline makes the caps
++ * apply to every inode from the first mount.
++ */
++core_param(f2fs_min_folio_order_cap, f2fs_min_folio_order_cap, uint, 0444);
++core_param(f2fs_max_folio_order_cap, f2fs_max_folio_order_cap, uint, 0444);
+ 
+ static ssize_t large_folio_dirty_mode_show(struct f2fs_attr *a,
+ 		struct f2fs_sb_info *sbi, char *buf)
+-- 
+2.43.0
+

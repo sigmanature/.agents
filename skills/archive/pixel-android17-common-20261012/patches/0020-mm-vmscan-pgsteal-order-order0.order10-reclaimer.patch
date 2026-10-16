@@ -1,0 +1,94 @@
+From 20c59cd54139080c9d81334e09762b27f2379fcc Mon Sep 17 00:00:00 2001
+From: Nanzhe <zhaonanzhe@xiaomi.com>
+Date: Sun, 11 Oct 2026 23:17:02 +0800
+Subject: [PATCH 20/23] =?UTF-8?q?mm/vmscan:=20pgsteal=20=E6=8C=89=20order?=
+ =?UTF-8?q?=20=E8=AE=A1=E6=95=B0=EF=BC=88order0..order10=20=C3=97=20reclai?=
+ =?UTF-8?q?mer=20=E7=B1=BB=E5=9E=8B=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- vm_event_item/vmstat: PGSTEAL_ORDER{0..10}_{KSWAPD,DIRECT,KHUGEPAGED,PROACTIVE}
+- reclaim_stat 增加 nr_reclaimed_ordbkt[NR_PAGE_ORDERS]，
+  shrink_folio_list 两个回收点累计
+- shrink_inactive_list / evict_folios 汇总时按 reclaimer_offset 计入
+
+ported from common_my_dec 808d1e4f0e9c + 4f6e9a7fb983（最终态）；
+pgoutrun_order2 直方图不搬
+
+Change-Id: I465415129c9877c03e8b24c4915f70f1078eaacb
+---
+ include/linux/mmzone.h | 44 ++++++++++++++++++++++++++++++++++++++++++
+ include/linux/vmstat.h |  1 +
+ 2 files changed, 45 insertions(+)
+
+diff --git a/include/linux/mmzone.h b/include/linux/mmzone.h
+index b6fe74cf77e0..86501589e15c 100644
+--- a/include/linux/mmzone.h
++++ b/include/linux/mmzone.h
+@@ -315,6 +315,50 @@ enum node_stat_item {
+ 	PGSTEAL_DIRECT,
+ 	PGSTEAL_KHUGEPAGED,
+ 	PGSTEAL_PROACTIVE,
++	PGSTEAL_ORDER_KSWAPD,
++	PGSTEAL_ORDER_DIRECT,
++	PGSTEAL_ORDER_KHUGEPAGED,
++	PGSTEAL_ORDER_PROACTIVE,
++	PGSTEAL_ORDER1_KSWAPD,
++	PGSTEAL_ORDER1_DIRECT,
++	PGSTEAL_ORDER1_KHUGEPAGED,
++	PGSTEAL_ORDER1_PROACTIVE,
++	PGSTEAL_ORDER2_KSWAPD,
++	PGSTEAL_ORDER2_DIRECT,
++	PGSTEAL_ORDER2_KHUGEPAGED,
++	PGSTEAL_ORDER2_PROACTIVE,
++	PGSTEAL_ORDER3_KSWAPD,
++	PGSTEAL_ORDER3_DIRECT,
++	PGSTEAL_ORDER3_KHUGEPAGED,
++	PGSTEAL_ORDER3_PROACTIVE,
++	PGSTEAL_ORDER4_KSWAPD,
++	PGSTEAL_ORDER4_DIRECT,
++	PGSTEAL_ORDER4_KHUGEPAGED,
++	PGSTEAL_ORDER4_PROACTIVE,
++	PGSTEAL_ORDER5_KSWAPD,
++	PGSTEAL_ORDER5_DIRECT,
++	PGSTEAL_ORDER5_KHUGEPAGED,
++	PGSTEAL_ORDER5_PROACTIVE,
++	PGSTEAL_ORDER6_KSWAPD,
++	PGSTEAL_ORDER6_DIRECT,
++	PGSTEAL_ORDER6_KHUGEPAGED,
++	PGSTEAL_ORDER6_PROACTIVE,
++	PGSTEAL_ORDER7_KSWAPD,
++	PGSTEAL_ORDER7_DIRECT,
++	PGSTEAL_ORDER7_KHUGEPAGED,
++	PGSTEAL_ORDER7_PROACTIVE,
++	PGSTEAL_ORDER8_KSWAPD,
++	PGSTEAL_ORDER8_DIRECT,
++	PGSTEAL_ORDER8_KHUGEPAGED,
++	PGSTEAL_ORDER8_PROACTIVE,
++	PGSTEAL_ORDER9_KSWAPD,
++	PGSTEAL_ORDER9_DIRECT,
++	PGSTEAL_ORDER9_KHUGEPAGED,
++	PGSTEAL_ORDER9_PROACTIVE,
++	PGSTEAL_ORDER10_KSWAPD,
++	PGSTEAL_ORDER10_DIRECT,
++	PGSTEAL_ORDER10_KHUGEPAGED,
++	PGSTEAL_ORDER10_PROACTIVE,
+ 	PGSTEAL_ANON,
+ 	PGSTEAL_FILE,
+ 	PGSCAN_KSWAPD,
+diff --git a/include/linux/vmstat.h b/include/linux/vmstat.h
+index 3c9c266cf782..c91e9085a8f4 100644
+--- a/include/linux/vmstat.h
++++ b/include/linux/vmstat.h
+@@ -26,6 +26,7 @@ struct reclaim_stat {
+ 	unsigned nr_unmap_fail;
+ 	unsigned nr_lazyfree_fail;
+ 	unsigned nr_demoted;
++	unsigned int nr_reclaimed_ordbkt[NR_PAGE_ORDERS];
+ };
+ 
+ /* Stat data for system wide items */
+-- 
+2.43.0
+

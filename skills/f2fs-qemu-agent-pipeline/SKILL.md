@@ -245,6 +245,29 @@ They can recursive flatten a lot of logs, but many cases the errors of use macro
 confused by the vase error massege.Thinking and reasoning the root case.
 Until: no more errors are reported.
 
+### x86_64 guest kernel (bzImage)
+
+For the x86_64 guest use the x86 sibling of `make_upstream.sh`,
+`$SCRIPT/make_upstream_x86.sh`. It pins the x86 defaults (arch, cross compiler,
+output dir, config seed, target) and delegates to `make_upstream.sh`, so it
+always runs `olddefconfig` first and then the requested targets:
+
+```bash
+bash $SCRIPT/make_upstream_x86.sh                    # default target: bzImage
+bash $SCRIPT/make_upstream_x86.sh olddefconfig       # config-only quick check
+bash $SCRIPT/make_upstream_x86.sh --refresh-config   # re-seed OUT/.config
+```
+
+- Defaults: src `$BASE/f2fs`, out `$BASE/f2fs_upstream_x86`, seed
+  `$BASE/images/x86-build/inputs/x86_config_seed_20260920`, target `bzImage`.
+- The x86 build keeps its own `O=` directory and config, so it never overwrites
+  the arm64 `f2fs_upstream` artifacts.
+- Never leave `CROSS_COMPILE` empty when calling `make_upstream.sh` directly:
+  the empty value falls back to the arm64 default; `make_upstream_x86.sh`
+  already pins `x86_64-linux-gnu-`.
+- Artifact: `$BASE/f2fs_upstream_x86/arch/x86/boot/bzImage`; boot it with
+  `$SCRIPT/qemu_start_x86.sh`.
+
 When reporting build results, always include:
 
 - the command or script that ran,

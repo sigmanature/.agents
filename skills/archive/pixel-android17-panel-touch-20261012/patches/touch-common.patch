@@ -1,0 +1,119 @@
+diff --git a/goog_touch_interface.c b/goog_touch_interface.c
+index 045eeeb..8f644bd 100644
+--- a/goog_touch_interface.c
++++ b/goog_touch_interface.c
+@@ -1332,10 +1332,13 @@ void gti_debug_input_dump(struct goog_touch_interface *gti)
+ /*-----------------------------------------------------------------------------
+  * DRM: functions and structures.
+  */
++struct goog_panel_bridge {
++	struct drm_bridge bridge;
++};
++
+ static void panel_bridge_enable(struct drm_bridge *bridge)
+ {
+-	struct goog_touch_interface *gti =
+-		container_of(bridge, struct goog_touch_interface, panel_bridge);
++	struct goog_touch_interface *gti = bridge->driver_private;
+ 
+ 	if (gti->panel_is_lp_mode) {
+ 		GOOG_DBG(gti, "skip screen-on because of panel_is_lp_mode enabled!\n");
+@@ -1347,8 +1350,7 @@ static void panel_bridge_enable(struct drm_bridge *bridge)
+ 
+ static void panel_bridge_disable(struct drm_bridge *bridge)
+ {
+-	struct goog_touch_interface *gti =
+-		container_of(bridge, struct goog_touch_interface, panel_bridge);
++	struct goog_touch_interface *gti = bridge->driver_private;
+ 
+ 	if (bridge->encoder && bridge->encoder->crtc) {
+ 		const struct drm_crtc_state *crtc_state = bridge->encoder->crtc->state;
+@@ -1391,8 +1393,7 @@ static void panel_bridge_mode_set(struct drm_bridge *bridge,
+ {
+ 	int ret = 0;
+ 	bool panel_is_lp_mode;
+-	struct goog_touch_interface *gti =
+-		container_of(bridge, struct goog_touch_interface, panel_bridge);
++	struct goog_touch_interface *gti = bridge->driver_private;
+ 
+ 	if (!gti->connector || !gti->connector->state)
+ 		gti->connector = get_bridge_connector(bridge);
+@@ -1436,23 +1437,34 @@ static const struct drm_bridge_funcs panel_bridge_funcs = {
+ 
+ static int register_panel_bridge(struct goog_touch_interface *gti)
+ {
++	struct goog_panel_bridge *panel_bridge;
++
+ 	GOOG_LOGI(gti, "\n");
++	panel_bridge = devm_drm_bridge_alloc(gti->vendor_dev,
++						     struct goog_panel_bridge, bridge,
++						     &panel_bridge_funcs);
++	if (IS_ERR(panel_bridge))
++		return PTR_ERR(panel_bridge);
++
++	gti->panel_bridge = &panel_bridge->bridge;
++	gti->panel_bridge->driver_private = gti;
+ #ifdef CONFIG_OF
+-	gti->panel_bridge.of_node = gti->vendor_dev->of_node;
++	gti->panel_bridge->of_node = gti->vendor_dev->of_node;
+ #endif
+-	INIT_LIST_HEAD(&gti->panel_bridge.list);
+-	gti->panel_bridge.funcs = &panel_bridge_funcs;
+-	drm_bridge_add(&gti->panel_bridge);
++	drm_bridge_add(gti->panel_bridge);
+ 
+ 	return 0;
+ }
+ 
+ static void unregister_panel_bridge(struct drm_bridge *bridge)
+ {
+-	struct goog_touch_interface *gti =
+-		container_of(bridge, struct goog_touch_interface, panel_bridge);
++	struct goog_touch_interface *gti;
+ 	struct drm_bridge *node;
+ 
++	if (!bridge)
++		return;
++
++	gti = bridge->driver_private;
+ 	GOOG_LOGI(gti, "\n");
+ 	drm_bridge_remove(bridge);
+ 
+@@ -3654,7 +3666,9 @@ struct goog_touch_interface *goog_touch_interface_probe(
+ 		goog_init_input(gti);
+ 		goog_register_tbn(gti);
+ 		goog_pm_probe(gti);
+-		register_panel_bridge(gti);
++		ret = register_panel_bridge(gti);
++		if (ret)
++			GOOG_ERR(gti, "register_panel_bridge() failed, ret=%d\n", ret);
+ 		goog_init_variable_report_rate(gti);
+ 		goog_update_fw_settings(gti);
+ 
+@@ -3693,7 +3707,7 @@ int goog_touch_interface_remove(struct goog_touch_interface *gti)
+ 		}
+ 	}
+ 
+-	unregister_panel_bridge(&gti->panel_bridge);
++	unregister_panel_bridge(gti->panel_bridge);
+ 	goog_pm_remove(gti);
+ 
+ 	if (gti->tbn_enabled && gti->tbn_register_mask)
+diff --git a/goog_touch_interface.h b/goog_touch_interface.h
+index 6044cfe..589c0e3 100644
+--- a/goog_touch_interface.h
++++ b/goog_touch_interface.h
+@@ -628,7 +628,7 @@ struct goog_touch_interface {
+ 	struct touch_offload_context offload;
+ 	struct touch_offload_frame *offload_frame;
+ 	struct v4l2_heatmap v4l2;
+-	struct drm_bridge panel_bridge;
++	struct drm_bridge *panel_bridge;
+ 	struct drm_connector *connector;
+ 	struct gti_union_cmd_data cmd;
+ 	struct proc_dir_entry *proc_dir;
+@@ -771,4 +771,3 @@ void gti_debug_input_dump(struct goog_touch_interface *gti);
+ int goog_get_lptw_triggered(struct goog_touch_interface *gti);
+ 
+ #endif // _GOOG_TOUCH_INTERFACE_
+-

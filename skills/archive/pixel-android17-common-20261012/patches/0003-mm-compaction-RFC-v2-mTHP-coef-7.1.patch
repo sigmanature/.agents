@@ -1,0 +1,379 @@
+From ae0290107078243ed3a5c9df653f9acc8a449443 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Thu, 8 Oct 2026 19:37:24 +0800
+Subject: [PATCH 03/23] =?UTF-8?q?mm:=20compaction:=20=E7=A4=BE=E5=8C=BA=20?=
+ =?UTF-8?q?RFC=20v2=20=E8=B7=AF=E5=BE=84=20+=20mTHP=20=E6=B0=B4=E4=BD=8D?=
+ =?UTF-8?q?=20coef=20=E9=AD=94=E6=94=B9=EF=BC=88=E7=A7=BB=E6=A4=8D?=
+ =?UTF-8?q?=E5=88=B0=207.1=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- P1: mTHP-aware target order compact_hpage_order()/compaction_hpage_order()
+- P2: proactive 水位按目标 order 缩放 fragmentation_score_wmark(low, order)
+- P3: skip_isolation_on_order 对 via-compact-memory 的 mTHP 目标提前返回
+- P4: suitable_migration_source 非 costly 时只扫 movable/CMA pageblock
+- 新 sysctl vm.compaction_mthp_wmark_coef (1..COMPACTION_HPAGE_ORDER):
+  eff_order = min(order * coef, HPAGE)，coef=1 为 RFC v2 默认
+- zone_effective_free_pages()/_snapshot() 恢复供 compaction_suit_allocation_order
+
+ported from common_my_dec: be0b7857f034 / c0740af888a5 / b155cb8e2f2b
++ worktree(HEAD f1ff0167039d)，按 7.1 基线适配
+
+Change-Id: Ib72689f23bd4802981d3ab9e0de12adf5413ec0e
+---
+ include/linux/compaction.h |   3 +
+ mm/compaction.c            | 176 ++++++++++++++++++++++++++++++++-----
+ mm/internal.h              |   7 ++
+ 3 files changed, 165 insertions(+), 21 deletions(-)
+
+diff --git a/include/linux/compaction.h b/include/linux/compaction.h
+index 173d9c07a895..ead889ce9d43 100644
+--- a/include/linux/compaction.h
++++ b/include/linux/compaction.h
+@@ -85,6 +85,9 @@ static inline int current_is_kcompactd(void)
+ 	return current->flags & PF_KCOMPACTD;
+ }
+ 
++/* mTHP-aware compaction target order (mm/compaction.c); used by vmscan. */
++int compaction_hpage_order(void);
++
+ #ifdef CONFIG_COMPACTION
+ 
+ extern unsigned int extfrag_for_order(struct zone *zone, unsigned int order);
+diff --git a/mm/compaction.c b/mm/compaction.c
+index 3648ce22c807..bbf736f6c451 100644
+--- a/mm/compaction.c
++++ b/mm/compaction.c
+@@ -24,6 +24,7 @@
+ #include <linux/page_owner.h>
+ #include <linux/psi.h>
+ #include <linux/cpuset.h>
++#include <linux/huge_mm.h>
+ #include "internal.h"
+ 
+ #ifdef CONFIG_COMPACTION
+@@ -80,6 +81,39 @@ static inline bool is_via_compact_memory(int order) { return false; }
+ #define COMPACTION_HPAGE_ORDER	(PMD_SHIFT - PAGE_SHIFT)
+ #endif
+ 
++/* mTHP-aware compaction target: the minimum always-enabled mTHP order
++ * (e.g. order-2 for 16KB). Falls back to COMPACTION_HPAGE_ORDER when no
++ * mTHP order is configured. All fragmentation-score consumers use this
++ * (community patch P1); sysctl_compaction_order remains only as the
++ * kfragd movable-free-below accounting boundary.
++ */
++static inline bool mthp_always_enabled(void)
++{
++#ifdef CONFIG_TRANSPARENT_HUGEPAGE
++	return !!READ_ONCE(huge_anon_orders_always);
++#else
++	return false;
++#endif
++}
++
++static inline int compact_hpage_order(void)
++{
++#ifdef CONFIG_TRANSPARENT_HUGEPAGE
++	unsigned long orders = READ_ONCE(huge_anon_orders_always);
++
++	if (orders)
++		return __fls(orders);
++#endif
++	return COMPACTION_HPAGE_ORDER;
++}
++
++/* 0001 补丁兼容包装：社区 compact_hpage_order() 的出参接口
++ * （kfragd/vmscan 依赖；行为 = compact_hpage_order()）。 */
++int compaction_hpage_order(void)
++{
++	return compact_hpage_order();
++}
++
+ static struct page *mark_allocated_noprof(struct page *page, unsigned int order, gfp_t gfp_flags)
+ {
+ 	post_alloc_hook(page, order, __GFP_MOVABLE);
+@@ -827,6 +861,10 @@ static bool skip_isolation_on_order(int order, int target_order)
+ 	 */
+ 	if (!is_via_compact_memory(target_order) && order >= target_order)
+ 		return true;
++	/* We are compacting for multi-size THP allocation */
++	if (is_via_compact_memory(target_order) && order >= compact_hpage_order() &&
++	    mthp_always_enabled())
++		return true;
+ 	/*
+ 	 * We limit memory compaction to pageblocks and won't try
+ 	 * creating free blocks of memory that are larger than that.
+@@ -1377,10 +1415,19 @@ static bool suitable_migration_source(struct compact_control *cc,
+ 							struct page *page)
+ {
+ 	int block_mt;
++	unsigned int order = compact_hpage_order();
++	bool costly = order > PAGE_ALLOC_COSTLY_ORDER;
+ 
+ 	if (pageblock_skip_persistent(page))
+ 		return false;
+ 
++	if (is_via_compact_memory(cc->order) && !costly) {
++		block_mt = get_pageblock_migratetype(page);
++		if (block_mt == MIGRATE_MOVABLE || is_migrate_cma(block_mt))
++			return true;
++		return false;
++	}
++
+ 	if ((cc->mode != MIGRATE_ASYNC) || !cc->direct_compaction)
+ 		return true;
+ 
+@@ -1905,6 +1952,24 @@ static int sysctl_compact_unevictable_allowed __read_mostly = CONFIG_COMPACT_UNE
+  * background. It takes values in the range [0, 100].
+  */
+ static unsigned int __read_mostly sysctl_compaction_proactiveness = 20;
++/*
++ * mTHP proactive-compaction watermark coefficient (local sysctl
++ * vm.compaction_mthp_wmark_coef, 1..COMPACTION_HPAGE_ORDER).  The RFC v2
++ * scales the proactive watermark to the mTHP target order
++ * (wmark * order / COMPACTION_HPAGE_ORDER) because an order-2 fragmentation
++ * score is naturally far below an order-9 one.  This coef multiplies the
++ * target order used for that watermark scaling only (the fragmentation
++ * score itself is still measured at the real mTHP order):
++ *   coef=1  -> RFC v2 default (full down-scaling, most aggressive);
++ *   coef>=ceil(HPAGE/order) -> effective order saturates at
++ *              COMPACTION_HPAGE_ORDER, i.e. the down-scaling is cancelled
++ *              and the original (order-9) watermark is used, so proactive
++ *              compaction almost never triggers for the small order.
++ * It does NOT change which order the score is computed for.
++ */
++static unsigned int __read_mostly sysctl_compaction_mthp_wmark_coef = 1;
++/* upper bound for the coef sysctl = COMPACTION_HPAGE_ORDER */
++static const unsigned int compaction_hpage_order_max = COMPACTION_HPAGE_ORDER;
+ static int sysctl_extfrag_threshold = 500;
+ static int __read_mostly sysctl_compact_memory;
+ 
+@@ -2179,16 +2244,16 @@ static bool kswapd_is_running(pg_data_t *pgdat)
+ 
+ /*
+  * A zone's fragmentation score is the external fragmentation wrt to the
+- * COMPACTION_HPAGE_ORDER. It returns a value in the range [0, 100].
++ * compact_hpage_order() order. It returns a value in the range [0, 100].
+  */
+-static unsigned int fragmentation_score_zone(struct zone *zone)
++static unsigned int fragmentation_score_zone(struct zone *zone, unsigned int order)
+ {
+-	return extfrag_for_order(zone, COMPACTION_HPAGE_ORDER);
++	return extfrag_for_order(zone, order);
+ }
+ 
+ /*
+  * A weighted zone's fragmentation score is the external fragmentation
+- * wrt to the COMPACTION_HPAGE_ORDER scaled by the zone's size. It
++ * wrt to the compact_hpage_order() scaled by the zone's size. It
+  * returns a value in the range [0, 100].
+  *
+  * The scaling factor ensures that proactive compaction focuses on larger
+@@ -2196,11 +2261,12 @@ static unsigned int fragmentation_score_zone(struct zone *zone)
+  * ZONE_DMA32. For smaller zones, the score value remains close to zero,
+  * and thus never exceeds the high threshold for proactive compaction.
+  */
+-static unsigned int fragmentation_score_zone_weighted(struct zone *zone)
++static unsigned int fragmentation_score_zone_weighted(struct zone *zone,
++						      unsigned int order)
+ {
+ 	unsigned long score;
+ 
+-	score = zone->present_pages * fragmentation_score_zone(zone);
++	score = zone->present_pages * fragmentation_score_zone(zone, order);
+ 	return div64_ul(score, zone->zone_pgdat->node_present_pages + 1);
+ }
+ 
+@@ -2211,7 +2277,8 @@ static unsigned int fragmentation_score_zone_weighted(struct zone *zone)
+  * the node's score falls below the low threshold, or one of the back-off
+  * conditions is met.
+  */
+-static unsigned int fragmentation_score_node(pg_data_t *pgdat)
++static unsigned int fragmentation_score_node(pg_data_t *pgdat,
++					     unsigned int order)
+ {
+ 	unsigned int score = 0;
+ 	int zoneid;
+@@ -2222,30 +2289,48 @@ static unsigned int fragmentation_score_node(pg_data_t *pgdat)
+ 		zone = &pgdat->node_zones[zoneid];
+ 		if (!populated_zone(zone))
+ 			continue;
+-		score += fragmentation_score_zone_weighted(zone);
++		score += fragmentation_score_zone_weighted(zone, order);
+ 	}
+ 
+ 	return score;
+ }
+ 
+-static unsigned int fragmentation_score_wmark(bool low)
++/*
++ * Fragmentation scores are not comparable across orders: a lower order
++ * scores much lower than a higher order for the same fragmentation state.
++ * Scale the watermark proportionally to the target order so a small order
++ * can still trigger proactive compaction; COMPACTION_HPAGE_ORDER keeps the
++ * original threshold.
++ */
++static unsigned int fragmentation_score_wmark(bool low, unsigned int order)
+ {
+-	unsigned int wmark_low, leeway;
++	unsigned int wmark_low, leeway, wmark;
+ 
+ 	wmark_low = 100U - sysctl_compaction_proactiveness;
+ 	leeway = min(10U, wmark_low / 2);
+-	return low ? wmark_low : min(wmark_low + leeway, 100U);
++	wmark = low ? wmark_low : min(wmark_low + leeway, 100U);
++
++	if (order < COMPACTION_HPAGE_ORDER) {
++		unsigned int eff_order = order *
++			READ_ONCE(sysctl_compaction_mthp_wmark_coef);
++
++		eff_order = min(eff_order, (unsigned int)COMPACTION_HPAGE_ORDER);
++		wmark = wmark * eff_order / COMPACTION_HPAGE_ORDER;
++	}
++
++	return wmark;
+ }
+ 
+ static bool should_proactive_compact_node(pg_data_t *pgdat)
+ {
+ 	int wmark_high;
++	unsigned int order = compact_hpage_order();
+ 
+ 	if (!sysctl_compaction_proactiveness || kswapd_is_running(pgdat))
+ 		return false;
+ 
+-	wmark_high = fragmentation_score_wmark(false);
+-	return fragmentation_score_node(pgdat) > wmark_high;
++	wmark_high = fragmentation_score_wmark(false, order);
++	return fragmentation_score_node(pgdat, order) > wmark_high;
+ }
+ 
+ static enum compact_result __compact_finished(struct compact_control *cc)
+@@ -2276,14 +2361,15 @@ static enum compact_result __compact_finished(struct compact_control *cc)
+ 
+ 	if (cc->proactive_compaction) {
+ 		int score, wmark_low;
++		unsigned int order = compact_hpage_order();
+ 		pg_data_t *pgdat;
+ 
+ 		pgdat = cc->zone->zone_pgdat;
+ 		if (kswapd_is_running(pgdat))
+ 			return COMPACT_PARTIAL_SKIPPED;
+ 
+-		score = fragmentation_score_zone(cc->zone);
+-		wmark_low = fragmentation_score_wmark(true);
++		score = fragmentation_score_zone(cc->zone, order);
++		wmark_low = fragmentation_score_wmark(true, order);
+ 
+ 		if (score > wmark_low)
+ 			ret = COMPACT_CONTINUE;
+@@ -2476,6 +2562,46 @@ bool compaction_zonelist_suitable(struct alloc_context *ac, int order,
+ 	return false;
+ }
+ 
++/**
++ * zone_free_pages_by_order - get free pages relevant to allocation order
++ * @zone:       target zone
++ * @order:      allocation order
++ * @use_blocks: if true, use NR_FREE_PAGES_BLOCKS
++ * @snapshot:   if true, take the accurate per-cpu snapshot for zone stats
++ *
++ * In defrag_mode, watermarks must be met in whole blocks to avoid
++ * polluting allocator fallbacks. kswapd usually cannot accomplish
++ * this on its own and needs kcompactd support.
++ */
++static unsigned long zone_free_pages_by_order(struct zone *zone,
++					      unsigned int order,
++					      bool use_blocks,
++					      bool snapshot)
++{
++	if (use_blocks)
++		return snapshot ?
++			zone_page_state_snapshot(zone, NR_FREE_PAGES_BLOCKS) :
++			zone_page_state(zone, NR_FREE_PAGES_BLOCKS);
++
++	return snapshot ?
++		zone_page_state_snapshot(zone, NR_FREE_PAGES) :
++		zone_page_state(zone, NR_FREE_PAGES);
++}
++
++unsigned long zone_effective_free_pages(struct zone *zone,
++					unsigned int order,
++					bool use_blocks)
++{
++	return zone_free_pages_by_order(zone, order, use_blocks, false);
++}
++
++unsigned long zone_effective_free_pages_snapshot(struct zone *zone,
++						 unsigned int order,
++						 bool use_blocks)
++{
++	return zone_free_pages_by_order(zone, order, use_blocks, true);
++}
++
+ /*
+  * Should we do compaction for target allocation order.
+  * Return COMPACT_SUCCESS if allocation for target order can be already
+@@ -2491,10 +2617,8 @@ compaction_suit_allocation_order(struct zone *zone, unsigned int order,
+ 	unsigned long free_pages;
+ 	unsigned long watermark;
+ 
+-	if (kcompactd && defrag_mode)
+-		free_pages = zone_page_state(zone, NR_FREE_PAGES_BLOCKS);
+-	else
+-		free_pages = zone_page_state(zone, NR_FREE_PAGES);
++	free_pages = zone_effective_free_pages(zone, order,
++					       kcompactd && defrag_mode);
+ 
+ 	watermark = wmark_pages(zone, alloc_flags & ALLOC_WMARK_MASK);
+ 	if (__zone_watermark_ok(zone, order, watermark, highest_zoneidx,
+@@ -3226,10 +3350,11 @@ static int kcompactd(void *p)
+ 		timeout = default_timeout;
+ 		if (should_proactive_compact_node(pgdat)) {
+ 			unsigned int prev_score, score;
++			unsigned int order = compact_hpage_order();
+ 
+-			prev_score = fragmentation_score_node(pgdat);
++			prev_score = fragmentation_score_node(pgdat, order);
+ 			compact_node(pgdat, true);
+-			score = fragmentation_score_node(pgdat);
++			score = fragmentation_score_node(pgdat, order);
+ 			/*
+ 			 * Defer proactive compaction if the fragmentation
+ 			 * score did not go down i.e. no progress made.
+@@ -3317,6 +3442,15 @@ static const struct ctl_table vm_compaction[] = {
+ 		.extra1		= SYSCTL_ZERO,
+ 		.extra2		= SYSCTL_ONE_HUNDRED,
+ 	},
++	{
++		.procname	= "compaction_mthp_wmark_coef",
++		.data		= &sysctl_compaction_mthp_wmark_coef,
++		.maxlen		= sizeof(sysctl_compaction_mthp_wmark_coef),
++		.mode		= 0644,
++		.proc_handler	= proc_douintvec_minmax,
++		.extra1		= SYSCTL_ONE,
++		.extra2		= (void *)&compaction_hpage_order_max,
++	},
+ 	{
+ 		.procname	= "extfrag_threshold",
+ 		.data		= &sysctl_extfrag_threshold,
+diff --git a/mm/internal.h b/mm/internal.h
+index 321ffd100d1e..546d9f21efb1 100644
+--- a/mm/internal.h
++++ b/mm/internal.h
+@@ -1952,4 +1952,11 @@ static inline int get_sysctl_max_map_count(void)
+ bool may_expand_vm(struct mm_struct *mm, const vma_flags_t *vma_flags,
+ 		   unsigned long npages);
+ 
++unsigned long zone_effective_free_pages(struct zone *zone,
++					unsigned int order,
++					bool use_blocks);
++unsigned long zone_effective_free_pages_snapshot(struct zone *zone,
++						 unsigned int order,
++						 bool use_blocks);
++
+ #endif	/* __MM_INTERNAL_H */
+-- 
+2.43.0
+

@@ -1,0 +1,234 @@
+From b63d9f4d44a468877bb212248b3757f5092595a4 Mon Sep 17 00:00:00 2001
+From: Nanzhe <zhaonanzhe@xiaomi.com>
+Date: Thu, 2 Jul 2026 19:24:04 +0800
+Subject: [PATCH 14/23] =?UTF-8?q?=E6=8F=90=E4=BA=A4=E4=BF=AE=E5=A4=8D?=
+ =?UTF-8?q?=E4=BA=86f2fs=E5=85=A8=E5=B1=80=E5=8F=98=E9=87=8F=E8=BF=99?=
+ =?UTF-8?q?=E4=B8=AA=E6=94=B9=E5=8A=A8?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Change-Id: I5902b4736fa842c895ede158ca7a8618750bcf54
+---
+ fs/f2fs/data.c  |  14 ------
+ fs/f2fs/sysfs.c | 116 ++++++------------------------------------------
+ 2 files changed, 13 insertions(+), 117 deletions(-)
+
+diff --git a/fs/f2fs/data.c b/fs/f2fs/data.c
+index 1d8c2ba52078..07a27b3f634f 100644
+--- a/fs/f2fs/data.c
++++ b/fs/f2fs/data.c
+@@ -2536,7 +2536,6 @@ static struct f2fs_folio_state *ffs_find_or_alloc(struct folio *folio)
+ 	struct f2fs_folio_state *ffs;
+ 	unsigned int nr_subpages = folio_nr_pages(folio);
+ 	unsigned long private_flags = 0;
+-	struct inode *inode = folio->mapping ? folio->mapping->host : NULL;
+ 
+ 	f2fs_bug_on(F2FS_F_SB(folio), !folio_test_large(folio));
+ 
+@@ -2564,18 +2563,6 @@ static struct f2fs_folio_state *ffs_find_or_alloc(struct folio *folio)
+ 	return ffs;
+ }
+ 
+-static bool f2fs_large_folio_subpage_is_all_zero(struct folio *folio,
+-						  pgoff_t sub_idx)
+-{
+-	void *addr;
+-	bool all_zero;
+-
+-	addr = kmap_local_folio(folio, sub_idx * PAGE_SIZE);
+-	all_zero = !memchr_inv(addr, 0, PAGE_SIZE);
+-	kunmap_local(addr);
+-	return all_zero;
+-}
+-
+ static void ffs_detach_free(struct folio *folio)
+ {
+ 	struct f2fs_folio_state *ffs;
+@@ -3509,7 +3496,6 @@ static int f2fs_write_single_data_folio(struct folio *folio, int *submitted,
+ 		struct dnode_of_data dn;
+ 		struct node_info ni;
+ 		pgoff_t data_idx = folio->index + i;
+-		bool has_ffs = folio_has_ffs(folio);
+ 		bool ipu_force = false;
+ 		struct f2fs_io_info fio = {
+ 			.sbi = sbi,
+diff --git a/fs/f2fs/sysfs.c b/fs/f2fs/sysfs.c
+index caf0bfffb648..05f76b9b17d2 100644
+--- a/fs/f2fs/sysfs.c
++++ b/fs/f2fs/sysfs.c
+@@ -189,80 +189,6 @@ static ssize_t atgc_enabled_show(struct f2fs_attr *a,
+ u32 f2fs_min_folio_order_cap = 2;
+ u32 f2fs_max_folio_order_cap = 2;
+ 
+-static void f2fs_apply_global_folio_order_caps(struct super_block *sb, void *arg)
+-{
+-	struct f2fs_sb_info *sbi = F2FS_SB(sb);
+-
+-	WRITE_ONCE(sbi->min_folio_order_cap,
+-		   READ_ONCE(f2fs_min_folio_order_cap));
+-	WRITE_ONCE(sbi->max_folio_order_cap,
+-		   READ_ONCE(f2fs_max_folio_order_cap));
+-}
+-
+-static ssize_t f2fs_min_folio_order_cap_show(struct kobject *kobj,
+-				    struct kobj_attribute *attr, char *buf)
+-{
+-	return sysfs_emit(buf, "%u\n",
+-			  READ_ONCE(f2fs_min_folio_order_cap));
+-}
+-
+-static ssize_t f2fs_max_folio_order_cap_show(struct kobject *kobj,
+-				    struct kobj_attribute *attr, char *buf)
+-{
+-	return sysfs_emit(buf, "%u\n",
+-			  READ_ONCE(f2fs_max_folio_order_cap));
+-}
+-
+-static ssize_t f2fs_min_folio_order_cap_store(struct kobject *kobj,
+-				     struct kobj_attribute *attr,
+-				     const char *buf, size_t count)
+-{
+-	unsigned long t;
+-	int ret;
+-	struct file_system_type *f2fs_fs_type;
+-
+-	ret = kstrtoul(skip_spaces(buf), 0, &t);
+-	if (ret)
+-		return ret;
+-	if (t > 4)
+-		return -EINVAL;
+-
+-	WRITE_ONCE(f2fs_min_folio_order_cap, (u32)t);
+-
+-	f2fs_fs_type = get_fs_type("f2fs");
+-	if (f2fs_fs_type) {
+-		iterate_supers_type(f2fs_fs_type,
+-				    f2fs_apply_global_folio_order_caps, NULL);
+-		put_filesystem(f2fs_fs_type);
+-	}
+-	return count;
+-}
+-
+-static ssize_t f2fs_max_folio_order_cap_store(struct kobject *kobj,
+-				     struct kobj_attribute *attr,
+-				     const char *buf, size_t count)
+-{
+-	unsigned long t;
+-	int ret;
+-	struct file_system_type *f2fs_fs_type;
+-
+-	ret = kstrtoul(skip_spaces(buf), 0, &t);
+-	if (ret)
+-		return ret;
+-	if (t > 4)
+-		return -EINVAL;
+-
+-	WRITE_ONCE(f2fs_max_folio_order_cap, (u32)t);
+-
+-	f2fs_fs_type = get_fs_type("f2fs");
+-	if (f2fs_fs_type) {
+-		iterate_supers_type(f2fs_fs_type,
+-				    f2fs_apply_global_folio_order_caps, NULL);
+-		put_filesystem(f2fs_fs_type);
+-	}
+-	return count;
+-}
+-
+ static ssize_t large_folio_dirty_mode_show(struct f2fs_attr *a,
+ 		struct f2fs_sb_info *sbi, char *buf)
+ {
+@@ -710,6 +636,14 @@ static ssize_t __sbi_store(struct f2fs_attr *a,
+ 		return count;
+ 	}
+ 
++	if (!strcmp(a->attr.name, "min_folio_order_cap") ||
++	    !strcmp(a->attr.name, "max_folio_order_cap")) {
++		if (t > 4)
++			return -EINVAL;
++		*ui = (unsigned int)t;
++		return count;
++	}
++
+ 	if (!strcmp(a->attr.name, "discard_io_aware_gran")) {
+ 		if (t > MAX_PLIST_NUM)
+ 			return -EINVAL;
+@@ -1416,6 +1350,8 @@ F2FS_SBI_GENERAL_RW_ATTR(last_age_weight);
+ F2FS_SBI_GENERAL_RW_ATTR(max_read_extent_count);
+ F2FS_ATTR_OFFSET(F2FS_SBI, large_folio_dirty_mode, 0644,
+ 		large_folio_dirty_mode_show, large_folio_dirty_mode_store, 0, 0);
++F2FS_SBI_GENERAL_RW_ATTR(min_folio_order_cap);
++F2FS_SBI_GENERAL_RW_ATTR(max_folio_order_cap);
+ #ifdef CONFIG_BLK_DEV_ZONED
+ F2FS_SBI_GENERAL_RO_ATTR(unusable_blocks_per_sec);
+ F2FS_SBI_GENERAL_RO_ATTR(max_open_zones);
+@@ -1637,6 +1573,8 @@ static struct attribute *f2fs_attrs[] = {
+ 	ATTR_LIST(allocate_section_hint),
+ 	ATTR_LIST(allocate_section_policy),
+ 	ATTR_LIST(large_folio_dirty_mode),
++	ATTR_LIST(min_folio_order_cap),
++	ATTR_LIST(max_folio_order_cap),
+ 	ATTR_LIST(max_lock_elapsed_time),
+ 	ATTR_LIST(lock_duration_priority),
+ 	ATTR_LIST(adjust_lock_priority),
+@@ -2082,15 +2020,6 @@ static int __maybe_unused donation_list_seq_show(struct seq_file *seq,
+ 	return 0;
+ }
+ 
+-static struct kobj_attribute f2fs_min_folio_order_cap_attr =
+-	__ATTR(min_folio_order_cap, 0644,
+-	       f2fs_min_folio_order_cap_show,
+-	       f2fs_min_folio_order_cap_store);
+-
+-static struct kobj_attribute f2fs_max_folio_order_cap_attr =
+-	__ATTR(max_folio_order_cap, 0644,
+-	       f2fs_max_folio_order_cap_show,
+-	       f2fs_max_folio_order_cap_store);
+ 
+ #ifdef CONFIG_F2FS_FAULT_INJECTION
+ static int __maybe_unused inject_stats_seq_show(struct seq_file *seq,
+@@ -2130,29 +2059,14 @@ int __init f2fs_init_sysfs(void)
+ 	if (ret)
+ 		goto put_feat;
+ 
+-	ret = sysfs_create_file(&f2fs_kset.kobj,
+-				&f2fs_min_folio_order_cap_attr.attr);
+-	if (ret)
+-		goto global_err;
+-
+-	ret = sysfs_create_file(&f2fs_kset.kobj,
+-				&f2fs_max_folio_order_cap_attr.attr);
+-	if (ret)
+-		goto global_err;
+-
+ 	f2fs_proc_root = proc_mkdir("fs/f2fs", NULL);
+ 	if (!f2fs_proc_root) {
+ 		ret = -ENOMEM;
+-		goto global_err;
++		goto put_kobject;
+ 	}
+ 
+ 	return 0;
+ 
+-global_err:
+-	sysfs_remove_file(&f2fs_kset.kobj,
+-			  &f2fs_min_folio_order_cap_attr.attr);
+-	sysfs_remove_file(&f2fs_kset.kobj,
+-			  &f2fs_max_folio_order_cap_attr.attr);
+ put_kobject:
+ 	kobject_put(&f2fs_tune);
+ put_feat:
+@@ -2164,10 +2078,6 @@ int __init f2fs_init_sysfs(void)
+ 
+ void f2fs_exit_sysfs(void)
+ {
+-	sysfs_remove_file(&f2fs_kset.kobj,
+-			  &f2fs_min_folio_order_cap_attr.attr);
+-	sysfs_remove_file(&f2fs_kset.kobj,
+-			  &f2fs_max_folio_order_cap_attr.attr);
+ 	kobject_put(&f2fs_tune);
+ 	kobject_put(&f2fs_feat);
+ 	kset_unregister(&f2fs_kset);
+-- 
+2.43.0
+

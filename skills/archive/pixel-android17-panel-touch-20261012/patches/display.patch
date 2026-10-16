@@ -1,0 +1,175 @@
+diff --git a/samsung/exynos_drm_dsim.c b/samsung/exynos_drm_dsim.c
+index 197562a..9b03605 100644
+--- a/samsung/exynos_drm_dsim.c
++++ b/samsung/exynos_drm_dsim.c
+@@ -2126,8 +2126,7 @@ static int dsim_write_data_locked(struct dsim_device *dsim, const struct mipi_ds
+ 	bool is_last;
+ 	struct mipi_dsi_packet packet = { .size = 0 };
+ 	const struct drm_bridge *bridge = dsim->panel_bridge;
+-	struct exynos_panel *panel = bridge ?
+-		container_of((bridge), struct exynos_panel, bridge) : NULL;
++	struct exynos_panel *panel = bridge ? bridge->driver_private : NULL;
+ 	const struct exynos_panel_funcs *funcs = (panel && panel->desc) ?
+ 		panel->desc->exynos_panel_func : NULL;
+ 
+diff --git a/samsung/panel/panel-boe-nt37290.c b/samsung/panel/panel-boe-nt37290.c
+index 12a4eec..d5385d9 100644
+--- a/samsung/panel/panel-boe-nt37290.c
++++ b/samsung/panel/panel-boe-nt37290.c
+@@ -745,7 +745,7 @@ static void nt37290_panel_idle_notification(struct exynos_panel *ctx,
+ {
+ 	char event_string[64];
+ 	char *envp[] = { event_string, NULL };
+-	struct drm_device *dev = ctx->bridge.dev;
++	struct drm_device *dev = ctx->bridge->dev;
+ 
+ 	if (vrefresh == idle_te_vrefresh)
+ 		return;
+diff --git a/samsung/panel/panel-samsung-drv.c b/samsung/panel/panel-samsung-drv.c
+index c6d9705..b015d7f 100644
+--- a/samsung/panel/panel-samsung-drv.c
++++ b/samsung/panel/panel-samsung-drv.c
+@@ -56,8 +56,12 @@ static const char * const disp_state_str[] = {
+ #define exynos_connector_to_panel(c)					\
+ 	container_of((c), struct exynos_panel, exynos_connector)
+ 
++struct exynos_panel_bridge {
++	struct drm_bridge bridge;
++};
++
+ #define bridge_to_exynos_panel(b) \
+-	container_of((b), struct exynos_panel, bridge)
++	((b)->driver_private)
+ 
+ static void exynos_panel_set_backlight_state(struct exynos_panel *ctx,
+ 					enum exynos_panel_state panel_state);
+@@ -601,6 +605,8 @@ static void exynos_panel_handoff(struct exynos_panel *ctx)
+ 		ctx->panel_state = PANEL_STATE_HANDOFF;
+ 		ctx->is_brightness_initialized = true;
+ 		exynos_panel_set_power(ctx, true);
++		ctx->panel.prepared = true;
++		ctx->panel.enabled = true;
+ 	} else {
+ 		ctx->panel_state = PANEL_STATE_UNINITIALIZED;
+ 		gpiod_direction_output(ctx->reset_gpio, 0);
+@@ -1461,14 +1467,14 @@ static ssize_t force_power_on_store(struct device *dev, struct device_attribute
+ 		return ret;
+ 	}
+ 
+-	drm_modeset_lock(&ctx->bridge.base.lock, NULL);
++	drm_modeset_lock(&ctx->bridge->base.lock, NULL);
+ 	if (force_on && ctx->panel_state == PANEL_STATE_OFF) {
+ 		drm_panel_prepare(&ctx->panel);
+ 		ctx->panel_state = PANEL_STATE_BLANK;
+ 	}
+ 
+ 	ctx->force_power_on = force_on;
+-	drm_modeset_unlock(&ctx->bridge.base.lock);
++	drm_modeset_unlock(&ctx->bridge->base.lock);
+ 
+ 	return count;
+ }
+@@ -2181,7 +2187,7 @@ static void exynos_drm_connector_attach_touch(struct exynos_panel *ctx,
+ 	if (!bridge || bridge->dev)
+ 		return;
+ 
+-	drm_bridge_attach(encoder, bridge, &ctx->bridge, 0);
++	drm_bridge_attach(encoder, bridge, ctx->bridge, 0);
+ 	dev_info(ctx->dev, "attach bridge %p to encoder %p\n", bridge, encoder);
+ }
+ 
+@@ -3404,7 +3410,7 @@ static void exynos_panel_node_attach(struct exynos_drm_connector *exynos_connect
+ 	struct exynos_panel *ctx = exynos_connector_to_panel(exynos_connector);
+ 	struct drm_connector *connector = &exynos_connector->base;
+ 	const char *sysfs_name = exynos_panel_get_sysfs_name(ctx);
+-	struct drm_bridge *bridge = &ctx->bridge;
++	struct drm_bridge *bridge = ctx->bridge;
+ 	int ret;
+ 
+ 	ret = sysfs_create_link(&connector->kdev->kobj, &ctx->dev->kobj,
+@@ -4712,12 +4718,24 @@ int exynos_panel_common_init(struct mipi_dsi_device *dsi,
+ 
+ 	drm_panel_add(&ctx->panel);
+ 
+-	ctx->bridge.funcs = &exynos_panel_bridge_funcs;
++	{
++		struct exynos_panel_bridge *panel_bridge;
++
++		panel_bridge = devm_drm_bridge_alloc(dev, struct exynos_panel_bridge,
++						    bridge, &exynos_panel_bridge_funcs);
++		if (IS_ERR(panel_bridge)) {
++			ret = PTR_ERR(panel_bridge);
++			drm_panel_remove(&ctx->panel);
++			return ret;
++		}
++
++		ctx->bridge = &panel_bridge->bridge;
++		ctx->bridge->driver_private = ctx;
++	}
+ #ifdef CONFIG_OF
+-	ctx->bridge.of_node = ctx->dev->of_node;
++	ctx->bridge->of_node = ctx->dev->of_node;
+ #endif
+-	INIT_LIST_HEAD(&ctx->bridge.list);
+-	drm_bridge_add(&ctx->bridge);
++	drm_bridge_add(ctx->bridge);
+ 
+ 	ret = sysfs_create_files(&dev->kobj, panel_attrs);
+ 	if (ret)
+@@ -4748,7 +4766,7 @@ int exynos_panel_common_init(struct mipi_dsi_device *dsi,
+ 	return 0;
+ 
+ err_panel:
+-	drm_bridge_remove(&ctx->bridge);
++	drm_bridge_remove(ctx->bridge);
+ 	drm_panel_remove(&ctx->panel);
+ 	dev_err(ctx->dev, "failed to probe samsung panel driver(%d)\n", ret);
+ 
+@@ -4774,7 +4792,7 @@ void exynos_panel_remove(struct mipi_dsi_device *dsi)
+ 
+ 	mipi_dsi_detach(dsi);
+ 	drm_panel_remove(&ctx->panel);
+-	drm_bridge_remove(&ctx->bridge);
++	drm_bridge_remove(ctx->bridge);
+ 
+ 	sysfs_remove_groups(&ctx->bl->dev.kobj, bl_device_groups);
+ 	sysfs_remove_file(&ctx->bl->dev.kobj, &dev_attr_cabc_mode.attr);
+diff --git a/samsung/panel/panel-samsung-drv.h b/samsung/panel/panel-samsung-drv.h
+index 702bf97..ee8169a 100644
+--- a/samsung/panel/panel-samsung-drv.h
++++ b/samsung/panel/panel-samsung-drv.h
+@@ -632,7 +632,7 @@ struct exynos_panel {
+ 	u32 vddd_normal_uV;
+ 	u32 vddd_lp_uV;
+ 	struct exynos_drm_connector exynos_connector;
+-	struct drm_bridge bridge;
++	struct drm_bridge *bridge;
+ 	const struct exynos_panel_desc *desc;
+ 	const struct exynos_panel_mode *current_mode;
+ 
+diff --git a/samsung/panel/panel-samsung-s6e3hc3-c10.c b/samsung/panel/panel-samsung-s6e3hc3-c10.c
+index 6ba2215..27f74be 100644
+--- a/samsung/panel/panel-samsung-s6e3hc3-c10.c
++++ b/samsung/panel/panel-samsung-s6e3hc3-c10.c
+@@ -523,7 +523,7 @@ static void s6e3hc3_c10_panel_idle_notification(struct exynos_panel *ctx,
+ {
+ 	char event_string[64];
+ 	char *envp[] = { event_string, NULL };
+-	struct drm_device *dev = ctx->bridge.dev;
++	struct drm_device *dev = ctx->bridge->dev;
+ 
+ 	if (vrefresh == idle_te_vrefresh)
+ 		return;
+diff --git a/samsung/panel/panel-samsung-s6e3hc4.c b/samsung/panel/panel-samsung-s6e3hc4.c
+index ce9b0e7..0421140 100644
+--- a/samsung/panel/panel-samsung-s6e3hc4.c
++++ b/samsung/panel/panel-samsung-s6e3hc4.c
+@@ -578,7 +578,7 @@ static void s6e3hc4_panel_idle_notification(struct exynos_panel *ctx,
+ {
+ 	char event_string[64];
+ 	char *envp[] = { event_string, NULL };
+-	struct drm_device *dev = ctx->bridge.dev;
++	struct drm_device *dev = ctx->bridge->dev;
+ 
+ 	if (vrefresh == idle_te_vrefresh)
+ 		return;
