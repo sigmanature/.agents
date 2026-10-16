@@ -1,0 +1,551 @@
+From b6cd946d704783e724a2ba07c8960e120a9ee6b9 Mon Sep 17 00:00:00 2001
+From: Nanzhe <zhaonanzhe@xiaomi.com>
+Date: Sun, 11 Oct 2026 23:09:09 +0800
+Subject: [PATCH 12/23] =?UTF-8?q?=E6=94=B9=E9=80=A0f2fs=E4=BB=A5=E5=8F=8Ae?=
+ =?UTF-8?q?xt4=E7=9A=84sysfs=E5=BC=80=E5=85=B3=E4=B8=8D=E5=86=8D=E4=BD=BF?=
+ =?UTF-8?q?=E7=94=A8=E9=80=90=E4=B8=AA=E8=AE=BE=E5=A4=87=E5=8F=B7=E9=87=8C?=
+ =?UTF-8?q?=E9=9D=A2=E8=AE=BE=E7=BD=AE=E5=BC=80=E5=85=B3,=E5=A2=9E?=
+ =?UTF-8?q?=E5=8A=A0kcompactd=E7=9A=84=E5=94=A4=E9=86=92=E5=8E=9F=E5=9B=A0?=
+ =?UTF-8?q?=E7=9A=84vmstat=E8=AE=A1=E6=95=B0?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+（移植：fs/ext4+fs/f2fs 全量；vmstat 计数只取 kcompactd 唤醒原因
+KCOMPACTD_TIMEOUT_WAKE/KCOMPACTD_WAKE_REQUEST；不含 ALLOC_FAIL_*、
+alloc-slowpath 唤醒等）
+
+Change-Id: I93da5beb64d77bc99a03a79b405b6a08d692810b
+---
+ fs/ext4/ext4.h                |   3 +
+ fs/ext4/super.c               |   4 +-
+ fs/ext4/sysfs.c               | 103 +++++++++++++++++++++++--------
+ fs/f2fs/f2fs.h                |   4 ++
+ fs/f2fs/super.c               |   4 +-
+ fs/f2fs/sysfs.c               | 113 ++++++++++++++++++++++++----------
+ include/linux/vm_event_item.h |   2 +
+ mm/compaction.c               |   2 +
+ mm/vmstat.c                   |   2 +
+ 9 files changed, 178 insertions(+), 59 deletions(-)
+
+diff --git a/fs/ext4/ext4.h b/fs/ext4/ext4.h
+index d734b4c0c654..f1575d6ca251 100644
+--- a/fs/ext4/ext4.h
++++ b/fs/ext4/ext4.h
+@@ -1799,6 +1799,9 @@ struct ext4_sb_info {
+ 	struct ext4_fc_replay_state s_fc_replay_state;
+ };
+ 
++extern unsigned int ext4_min_folio_order_cap;
++extern unsigned int ext4_max_folio_order_cap;
++
+ static inline struct ext4_sb_info *EXT4_SB(struct super_block *sb)
+ {
+ 	return sb->s_fs_info;
+diff --git a/fs/ext4/super.c b/fs/ext4/super.c
+index 6cc597f8ff86..218d6cc2412d 100644
+--- a/fs/ext4/super.c
++++ b/fs/ext4/super.c
+@@ -5348,8 +5348,8 @@ static int __ext4_fill_super(struct fs_context *fc, struct super_block *sb)
+ 		ctx->journal_ioprio = EXT4_DEF_JOURNAL_IOPRIO;
+ 
+ 	sbi->s_inode_readahead_blks = EXT4_DEF_INODE_READAHEAD_BLKS;
+-	sbi->s_min_folio_order_cap = 2;
+-	sbi->s_max_folio_order_cap = 2;
++	sbi->s_min_folio_order_cap = ext4_min_folio_order_cap;
++	sbi->s_max_folio_order_cap = ext4_max_folio_order_cap;
+ 	sbi->s_sectors_written_start =
+ 		part_stat_read(sb->s_bdev, sectors[STAT_WRITE]);
+ 
+diff --git a/fs/ext4/sysfs.c b/fs/ext4/sysfs.c
+index cb1d30df3bbe..52b2744e1318 100644
+--- a/fs/ext4/sysfs.c
++++ b/fs/ext4/sysfs.c
+@@ -14,6 +14,8 @@
+ #include <linux/slab.h>
+ #include <linux/proc_fs.h>
+ #include <linux/part_stat.h>
++#include <linux/kobject.h>
++#include <linux/sysfs.h>
+ 
+ #include "ext4.h"
+ #include "ext4_jbd2.h"
+@@ -26,8 +28,6 @@ typedef enum {
+ 	attr_reserved_clusters,
+ 	attr_sra_exceeded_retry_limit,
+ 	attr_inode_readahead,
+-	attr_min_folio_order_cap,
+-	attr_max_folio_order_cap,
+ 	attr_trigger_test_error,
+ 	attr_first_error_time,
+ 	attr_last_error_time,
+@@ -101,21 +101,42 @@ static ssize_t inode_readahead_blks_store(struct ext4_sb_info *sbi,
+ 	return count;
+ }
+ 
+-static ssize_t max_folio_order_cap_show(struct ext4_sb_info *sbi, char *buf)
++unsigned int ext4_min_folio_order_cap = 2;
++unsigned int ext4_max_folio_order_cap = 2;
++
++static void ext4_apply_global_folio_order_caps(struct super_block *sb, void *arg)
+ {
+-	return sysfs_emit(buf, "%u\n", READ_ONCE(sbi->s_max_folio_order_cap));
++	struct ext4_sb_info *sbi = EXT4_SB(sb);
++
++	WRITE_ONCE(sbi->s_min_folio_order_cap,
++		   READ_ONCE(ext4_min_folio_order_cap));
++	WRITE_ONCE(sbi->s_max_folio_order_cap,
++		   READ_ONCE(ext4_max_folio_order_cap));
+ }
+ 
+-static ssize_t min_folio_order_cap_show(struct ext4_sb_info *sbi, char *buf)
++static ssize_t ext4_min_folio_order_cap_show(struct kobject *kobj,
++					    struct kobj_attribute *attr,
++					    char *buf)
+ {
+-	return sysfs_emit(buf, "%u\n", READ_ONCE(sbi->s_min_folio_order_cap));
++	return sysfs_emit(buf, "%u\n",
++			  READ_ONCE(ext4_min_folio_order_cap));
+ }
+ 
+-static ssize_t min_folio_order_cap_store(struct ext4_sb_info *sbi,
+-					 const char *buf, size_t count)
++static ssize_t ext4_max_folio_order_cap_show(struct kobject *kobj,
++					    struct kobj_attribute *attr,
++					    char *buf)
++{
++	return sysfs_emit(buf, "%u\n",
++			  READ_ONCE(ext4_max_folio_order_cap));
++}
++
++static ssize_t ext4_min_folio_order_cap_store(struct kobject *kobj,
++					     struct kobj_attribute *attr,
++					     const char *buf, size_t count)
+ {
+ 	unsigned long t;
+ 	int ret;
++	struct file_system_type *ext4_fs_type;
+ 
+ 	ret = kstrtoul(skip_spaces(buf), 0, &t);
+ 	if (ret)
+@@ -123,15 +144,24 @@ static ssize_t min_folio_order_cap_store(struct ext4_sb_info *sbi,
+ 	if (t > MAX_PAGECACHE_ORDER)
+ 		return -EINVAL;
+ 
+-	WRITE_ONCE(sbi->s_min_folio_order_cap, (unsigned int)t);
++	WRITE_ONCE(ext4_min_folio_order_cap, (unsigned int)t);
++
++	ext4_fs_type = get_fs_type("ext4");
++	if (ext4_fs_type) {
++		iterate_supers_type(ext4_fs_type,
++				    ext4_apply_global_folio_order_caps, NULL);
++		put_filesystem(ext4_fs_type);
++	}
+ 	return count;
+ }
+ 
+-static ssize_t max_folio_order_cap_store(struct ext4_sb_info *sbi,
+-					 const char *buf, size_t count)
++static ssize_t ext4_max_folio_order_cap_store(struct kobject *kobj,
++					     struct kobj_attribute *attr,
++					     const char *buf, size_t count)
+ {
+ 	unsigned long t;
+ 	int ret;
++	struct file_system_type *ext4_fs_type;
+ 
+ 	ret = kstrtoul(skip_spaces(buf), 0, &t);
+ 	if (ret)
+@@ -139,7 +169,14 @@ static ssize_t max_folio_order_cap_store(struct ext4_sb_info *sbi,
+ 	if (t > MAX_PAGECACHE_ORDER)
+ 		return -EINVAL;
+ 
+-	WRITE_ONCE(sbi->s_max_folio_order_cap, (unsigned int)t);
++	WRITE_ONCE(ext4_max_folio_order_cap, (unsigned int)t);
++
++	ext4_fs_type = get_fs_type("ext4");
++	if (ext4_fs_type) {
++		iterate_supers_type(ext4_fs_type,
++				    ext4_apply_global_folio_order_caps, NULL);
++		put_filesystem(ext4_fs_type);
++	}
+ 	return count;
+ }
+ 
+@@ -285,8 +322,7 @@ EXT4_ATTR_FUNC(session_write_kbytes, 0444);
+ EXT4_ATTR_FUNC(lifetime_write_kbytes, 0444);
+ EXT4_ATTR_FUNC(reserved_clusters, 0644);
+ EXT4_ATTR_FUNC(sra_exceeded_retry_limit, 0444);
+-EXT4_ATTR_FUNC(min_folio_order_cap, 0644);
+-EXT4_ATTR_FUNC(max_folio_order_cap, 0644);
++
+ 
+ EXT4_ATTR_OFFSET(inode_readahead_blks, 0644, inode_readahead,
+ 		 ext4_sb_info, s_inode_readahead_blks);
+@@ -345,8 +381,6 @@ static struct attribute *ext4_attrs[] = {
+ 	ATTR_LIST(reserved_clusters),
+ 	ATTR_LIST(sra_exceeded_retry_limit),
+ 	ATTR_LIST(inode_readahead_blks),
+-	ATTR_LIST(min_folio_order_cap),
+-	ATTR_LIST(max_folio_order_cap),
+ 	ATTR_LIST(inode_goal),
+ 	ATTR_LIST(mb_stats),
+ 	ATTR_LIST(mb_max_to_scan),
+@@ -531,10 +565,6 @@ static ssize_t ext4_attr_show(struct kobject *kobj,
+ 		return print_tstamp(buf, sbi->s_es, s_last_error_time);
+ 	case attr_journal_task:
+ 		return journal_task_show(sbi, buf);
+-	case attr_min_folio_order_cap:
+-		return min_folio_order_cap_show(sbi, buf);
+-	case attr_max_folio_order_cap:
+-		return max_folio_order_cap_show(sbi, buf);
+ 	default:
+ 		return ext4_generic_attr_show(a, sbi, buf);
+ 	}
+@@ -609,10 +639,6 @@ static ssize_t ext4_attr_store(struct kobject *kobj,
+ 		return reserved_clusters_store(sbi, buf, len);
+ 	case attr_inode_readahead:
+ 		return inode_readahead_blks_store(sbi, buf, len);
+-	case attr_min_folio_order_cap:
+-		return min_folio_order_cap_store(sbi, buf, len);
+-	case attr_max_folio_order_cap:
+-		return max_folio_order_cap_store(sbi, buf, len);
+ 	case attr_trigger_test_error:
+ 		return trigger_test_error(sbi, buf, len);
+ 	case attr_err_report_sec:
+@@ -651,6 +677,16 @@ static const struct kobj_type ext4_feat_ktype = {
+ 	.release	= ext4_feat_release,
+ };
+ 
++static struct kobj_attribute ext4_min_folio_order_cap_attr =
++	__ATTR(min_folio_order_cap, 0644,
++	       ext4_min_folio_order_cap_show,
++	       ext4_min_folio_order_cap_store);
++
++static struct kobj_attribute ext4_max_folio_order_cap_attr =
++	__ATTR(max_folio_order_cap, 0644,
++	       ext4_max_folio_order_cap_show,
++	       ext4_max_folio_order_cap_store);
++
+ void ext4_notify_error_sysfs(struct ext4_sb_info *sbi)
+ {
+ 	mutex_lock(&sbi->s_error_notify_mutex);
+@@ -730,9 +766,24 @@ int __init ext4_init_sysfs(void)
+ 	if (ret)
+ 		goto feat_err;
+ 
++	ret = sysfs_create_file(ext4_root,
++				&ext4_min_folio_order_cap_attr.attr);
++	if (ret)
++		goto global_err;
++
++	ret = sysfs_create_file(ext4_root,
++				&ext4_max_folio_order_cap_attr.attr);
++	if (ret)
++		goto global_err;
++
+ 	ext4_proc_root = proc_mkdir(proc_dirname, NULL);
+ 	return ret;
+ 
++global_err:
++	sysfs_remove_file(ext4_root,
++			  &ext4_min_folio_order_cap_attr.attr);
++	sysfs_remove_file(ext4_root,
++			  &ext4_max_folio_order_cap_attr.attr);
+ feat_err:
+ 	kobject_put(ext4_feat);
+ 	ext4_feat = NULL;
+@@ -744,6 +795,10 @@ int __init ext4_init_sysfs(void)
+ 
+ void ext4_exit_sysfs(void)
+ {
++	sysfs_remove_file(ext4_root,
++			  &ext4_min_folio_order_cap_attr.attr);
++	sysfs_remove_file(ext4_root,
++			  &ext4_max_folio_order_cap_attr.attr);
+ 	kobject_put(ext4_feat);
+ 	ext4_feat = NULL;
+ 	kobject_put(ext4_root);
+diff --git a/fs/f2fs/f2fs.h b/fs/f2fs/f2fs.h
+index 0c3b51fd2767..a07a26b5b3c1 100644
+--- a/fs/f2fs/f2fs.h
++++ b/fs/f2fs/f2fs.h
+@@ -2054,6 +2054,10 @@ struct f2fs_sb_info {
+ 	u32 min_folio_order_cap;	/* clamp regular-file mapping min order */
+ 	u32 large_folio_dirty_mode;	/* 0=subpage dirty (default), 1=full folio dirty */
+ };
++
++extern u32 f2fs_min_folio_order_cap;
++extern u32 f2fs_max_folio_order_cap;
++
+ struct f2fs_folio_state {
+ 	spinlock_t		state_lock;
+ 	unsigned int		read_pages_pending;
+diff --git a/fs/f2fs/super.c b/fs/f2fs/super.c
+index 64f238911f46..d9c10cb9d7af 100644
+--- a/fs/f2fs/super.c
++++ b/fs/f2fs/super.c
+@@ -4971,8 +4971,8 @@ static int f2fs_fill_super(struct super_block *sb, struct fs_context *fc)
+ 
+ 	sbi->sb = sb;
+ 
+-	sbi->max_folio_order_cap = 2;
+-	sbi->min_folio_order_cap = 2;
++	sbi->max_folio_order_cap = f2fs_max_folio_order_cap;
++	sbi->min_folio_order_cap = f2fs_min_folio_order_cap;
+ 	sbi->large_folio_dirty_mode = 1;
+ 
+ 	/* initialize locks within allocated memory */
+diff --git a/fs/f2fs/sysfs.c b/fs/f2fs/sysfs.c
+index 1b1d16a97b28..caf0bfffb648 100644
+--- a/fs/f2fs/sysfs.c
++++ b/fs/f2fs/sysfs.c
+@@ -12,6 +12,7 @@
+ #include <linux/seq_file.h>
+ #include <linux/unicode.h>
+ #include <linux/ioprio.h>
++#include <linux/kobject.h>
+ #include <linux/sysfs.h>
+ 
+ #include "f2fs.h"
+@@ -185,45 +186,80 @@ static ssize_t atgc_enabled_show(struct f2fs_attr *a,
+ 	return sysfs_emit(buf, "%d\n", sbi->am.atgc_enabled ? 1 : 0);
+ }
+ 
+-static ssize_t max_folio_order_cap_show(struct f2fs_attr *a,
+-		struct f2fs_sb_info *sbi, char *buf)
++u32 f2fs_min_folio_order_cap = 2;
++u32 f2fs_max_folio_order_cap = 2;
++
++static void f2fs_apply_global_folio_order_caps(struct super_block *sb, void *arg)
+ {
+-	return sysfs_emit(buf, "%u\n", READ_ONCE(sbi->max_folio_order_cap));
++	struct f2fs_sb_info *sbi = F2FS_SB(sb);
++
++	WRITE_ONCE(sbi->min_folio_order_cap,
++		   READ_ONCE(f2fs_min_folio_order_cap));
++	WRITE_ONCE(sbi->max_folio_order_cap,
++		   READ_ONCE(f2fs_max_folio_order_cap));
+ }
+ 
+-static ssize_t max_folio_order_cap_store(struct f2fs_attr *a,
+-		struct f2fs_sb_info *sbi, const char *buf, size_t count)
++static ssize_t f2fs_min_folio_order_cap_show(struct kobject *kobj,
++				    struct kobj_attribute *attr, char *buf)
++{
++	return sysfs_emit(buf, "%u\n",
++			  READ_ONCE(f2fs_min_folio_order_cap));
++}
++
++static ssize_t f2fs_max_folio_order_cap_show(struct kobject *kobj,
++				    struct kobj_attribute *attr, char *buf)
++{
++	return sysfs_emit(buf, "%u\n",
++			  READ_ONCE(f2fs_max_folio_order_cap));
++}
++
++static ssize_t f2fs_min_folio_order_cap_store(struct kobject *kobj,
++				     struct kobj_attribute *attr,
++				     const char *buf, size_t count)
+ {
+ 	unsigned long t;
+ 	int ret;
++	struct file_system_type *f2fs_fs_type;
+ 
+ 	ret = kstrtoul(skip_spaces(buf), 0, &t);
+ 	if (ret)
+ 		return ret;
+ 	if (t > 4)
+ 		return -EINVAL;
+-	WRITE_ONCE(sbi->max_folio_order_cap, (u32)t);
+-	return count;
+-}
+ 
+-static ssize_t min_folio_order_cap_show(struct f2fs_attr *a,
+-		struct f2fs_sb_info *sbi, char *buf)
+-{
+-	return sysfs_emit(buf, "%u\n", READ_ONCE(sbi->min_folio_order_cap));
++	WRITE_ONCE(f2fs_min_folio_order_cap, (u32)t);
++
++	f2fs_fs_type = get_fs_type("f2fs");
++	if (f2fs_fs_type) {
++		iterate_supers_type(f2fs_fs_type,
++				    f2fs_apply_global_folio_order_caps, NULL);
++		put_filesystem(f2fs_fs_type);
++	}
++	return count;
+ }
+ 
+-static ssize_t min_folio_order_cap_store(struct f2fs_attr *a,
+-		struct f2fs_sb_info *sbi, const char *buf, size_t count)
++static ssize_t f2fs_max_folio_order_cap_store(struct kobject *kobj,
++				     struct kobj_attribute *attr,
++				     const char *buf, size_t count)
+ {
+ 	unsigned long t;
+ 	int ret;
++	struct file_system_type *f2fs_fs_type;
+ 
+ 	ret = kstrtoul(skip_spaces(buf), 0, &t);
+ 	if (ret)
+ 		return ret;
+ 	if (t > 4)
+ 		return -EINVAL;
+-	WRITE_ONCE(sbi->min_folio_order_cap, (u32)t);
++
++	WRITE_ONCE(f2fs_max_folio_order_cap, (u32)t);
++
++	f2fs_fs_type = get_fs_type("f2fs");
++	if (f2fs_fs_type) {
++		iterate_supers_type(f2fs_fs_type,
++				    f2fs_apply_global_folio_order_caps, NULL);
++		put_filesystem(f2fs_fs_type);
++	}
+ 	return count;
+ }
+ 
+@@ -667,14 +703,6 @@ static ssize_t __sbi_store(struct f2fs_attr *a,
+ 		return count;
+ 	}
+ 
+-	if (!strcmp(a->attr.name, "max_folio_order_cap") ||
+-		    !strcmp(a->attr.name, "min_folio_order_cap")) {
+-		if (t > 4)
+-			return -EINVAL;
+-		*ui = t;
+-		return count;
+-	}
+-
+ 	if (!strcmp(a->attr.name, "large_folio_dirty_mode")) {
+ 		if (t > 1)
+ 			return -EINVAL;
+@@ -1386,10 +1414,6 @@ F2FS_SBI_GENERAL_RW_ATTR(warm_data_age_threshold);
+ F2FS_SBI_GENERAL_RW_ATTR(last_age_weight);
+ /* read extent cache */
+ F2FS_SBI_GENERAL_RW_ATTR(max_read_extent_count);
+-F2FS_ATTR_OFFSET(F2FS_SBI, max_folio_order_cap, 0644,
+-		max_folio_order_cap_show, max_folio_order_cap_store, 0);
+-F2FS_ATTR_OFFSET(F2FS_SBI, min_folio_order_cap, 0644,
+-		min_folio_order_cap_show, min_folio_order_cap_store, 0);
+ F2FS_ATTR_OFFSET(F2FS_SBI, large_folio_dirty_mode, 0644,
+ 		large_folio_dirty_mode_show, large_folio_dirty_mode_store, 0, 0);
+ #ifdef CONFIG_BLK_DEV_ZONED
+@@ -1612,8 +1636,6 @@ static struct attribute *f2fs_attrs[] = {
+ 	ATTR_LIST(reserved_pin_section),
+ 	ATTR_LIST(allocate_section_hint),
+ 	ATTR_LIST(allocate_section_policy),
+-	ATTR_LIST(max_folio_order_cap),
+-	ATTR_LIST(min_folio_order_cap),
+ 	ATTR_LIST(large_folio_dirty_mode),
+ 	ATTR_LIST(max_lock_elapsed_time),
+ 	ATTR_LIST(lock_duration_priority),
+@@ -2060,6 +2082,16 @@ static int __maybe_unused donation_list_seq_show(struct seq_file *seq,
+ 	return 0;
+ }
+ 
++static struct kobj_attribute f2fs_min_folio_order_cap_attr =
++	__ATTR(min_folio_order_cap, 0644,
++	       f2fs_min_folio_order_cap_show,
++	       f2fs_min_folio_order_cap_store);
++
++static struct kobj_attribute f2fs_max_folio_order_cap_attr =
++	__ATTR(max_folio_order_cap, 0644,
++	       f2fs_max_folio_order_cap_show,
++	       f2fs_max_folio_order_cap_store);
++
+ #ifdef CONFIG_F2FS_FAULT_INJECTION
+ static int __maybe_unused inject_stats_seq_show(struct seq_file *seq,
+ 						void *offset)
+@@ -2098,15 +2130,30 @@ int __init f2fs_init_sysfs(void)
+ 	if (ret)
+ 		goto put_feat;
+ 
++	ret = sysfs_create_file(&f2fs_kset.kobj,
++				&f2fs_min_folio_order_cap_attr.attr);
++	if (ret)
++		goto global_err;
++
++	ret = sysfs_create_file(&f2fs_kset.kobj,
++				&f2fs_max_folio_order_cap_attr.attr);
++	if (ret)
++		goto global_err;
++
+ 	f2fs_proc_root = proc_mkdir("fs/f2fs", NULL);
+ 	if (!f2fs_proc_root) {
+ 		ret = -ENOMEM;
+-		goto put_tune;
++		goto global_err;
+ 	}
+ 
+ 	return 0;
+ 
+-put_tune:
++global_err:
++	sysfs_remove_file(&f2fs_kset.kobj,
++			  &f2fs_min_folio_order_cap_attr.attr);
++	sysfs_remove_file(&f2fs_kset.kobj,
++			  &f2fs_max_folio_order_cap_attr.attr);
++put_kobject:
+ 	kobject_put(&f2fs_tune);
+ put_feat:
+ 	kobject_put(&f2fs_feat);
+@@ -2117,6 +2164,10 @@ int __init f2fs_init_sysfs(void)
+ 
+ void f2fs_exit_sysfs(void)
+ {
++	sysfs_remove_file(&f2fs_kset.kobj,
++			  &f2fs_min_folio_order_cap_attr.attr);
++	sysfs_remove_file(&f2fs_kset.kobj,
++			  &f2fs_max_folio_order_cap_attr.attr);
+ 	kobject_put(&f2fs_tune);
+ 	kobject_put(&f2fs_feat);
+ 	kset_unregister(&f2fs_kset);
+diff --git a/include/linux/vm_event_item.h b/include/linux/vm_event_item.h
+index 7b8b02e5a472..93b8b9d36057 100644
+--- a/include/linux/vm_event_item.h
++++ b/include/linux/vm_event_item.h
+@@ -68,6 +68,8 @@ enum vm_event_item { PGPGIN, PGPGOUT, PSWPIN, PSWPOUT,
+ 		COMPACTSTALL, COMPACTFAIL, COMPACTSUCCESS,
+ 		KCOMPACTD_WAKE,
+ 		KCOMPACTD_MIGRATE_SCANNED, KCOMPACTD_FREE_SCANNED,
++		KCOMPACTD_TIMEOUT_WAKE,
++		KCOMPACTD_WAKE_REQUEST,
+ #endif
+ #ifdef CONFIG_HUGETLB_PAGE
+ 		HTLB_BUDDY_PGALLOC, HTLB_BUDDY_PGALLOC_FAIL,
+diff --git a/mm/compaction.c b/mm/compaction.c
+index da7feb2bf709..3e82a6a17a12 100644
+--- a/mm/compaction.c
++++ b/mm/compaction.c
+@@ -3528,6 +3528,7 @@ static int kcompactd(void *p)
+ 			kcompactd_work_requested(pgdat), timeout) &&
+ 			!pgdat->proactive_compact_trigger) {
+ 
++			count_vm_event(KCOMPACTD_WAKE_REQUEST);
+ 			psi_memstall_enter(&pflags);
+ 			kcompactd_do_work(pgdat);
+ 			psi_memstall_leave(&pflags);
+@@ -3547,6 +3548,7 @@ static int kcompactd(void *p)
+ 		 * on the fragmentation score, this timeout is updated.
+ 		 */
+ 		timeout = default_timeout;
++		count_vm_event(KCOMPACTD_TIMEOUT_WAKE);
+ 		if (should_proactive_compact_node(pgdat) ||
+ 		    (kfragd_enabled && pgdat->proactive_compact_trigger)) {
+ 			unsigned int prev_score, score;
+diff --git a/mm/vmstat.c b/mm/vmstat.c
+index 23845772c860..c11f0587f23c 100644
+--- a/mm/vmstat.c
++++ b/mm/vmstat.c
+@@ -1493,6 +1493,8 @@ const char * const vmstat_text[] = {
+ 	[I(READAHEAD_ADD_EEXIST)]		= "readahead_add_eexist",
+ 	[I(READAHEAD_RETRY_MIN)]		= "readahead_retry_min",
+ 	[I(READAHEAD_RETRY_MIN_FAIL)]		= "readahead_retry_min_fail",
++	[I(KCOMPACTD_TIMEOUT_WAKE)]		= "kcompactd_timeout_wake",
++	[I(KCOMPACTD_WAKE_REQUEST)]		= "kcompactd_wake_request",
+ #undef I
+ #endif /* CONFIG_VM_EVENT_COUNTERS */
+ };
+-- 
+2.43.0
+

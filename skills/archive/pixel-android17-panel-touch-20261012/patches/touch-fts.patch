@@ -1,0 +1,216 @@
+diff --git a/fst2/fts.c b/fst2/fts.c
+index 8c8fa5b..8d76182 100644
+--- a/fst2/fts.c
++++ b/fst2/fts.c
+@@ -715,8 +715,7 @@ static bool bridge_is_lp_mode(struct drm_connector *connector)
+ 
+ static void panel_bridge_enable(struct drm_bridge *bridge)
+ {
+-	struct fts_ts_info *info =
+-			container_of(bridge, struct fts_ts_info, panel_bridge);
++	struct fts_ts_info *info = bridge->driver_private;
+ 
+ 	pr_debug("%s\n", __func__);
+ 	if (!info->is_panel_lp_mode)
+@@ -725,8 +724,7 @@ static void panel_bridge_enable(struct drm_bridge *bridge)
+ 
+ static void panel_bridge_disable(struct drm_bridge *bridge)
+ {
+-	struct fts_ts_info *info =
+-			container_of(bridge, struct fts_ts_info, panel_bridge);
++	struct fts_ts_info *info = bridge->driver_private;
+ 
+ 	if (bridge->encoder && bridge->encoder->crtc) {
+ 		const struct drm_crtc_state *crtc_state = bridge->encoder->crtc->state;
+@@ -743,8 +741,7 @@ static void panel_bridge_mode_set(struct drm_bridge *bridge,
+ 				  const struct drm_display_mode *mode,
+ 				  const struct drm_display_mode *adjusted_mode)
+ {
+-	struct fts_ts_info *info =
+-			container_of(bridge, struct fts_ts_info, panel_bridge);
++	struct fts_ts_info *info = bridge->driver_private;
+ 
+ 	pr_debug("%s\n", __func__);
+ 
+@@ -766,15 +763,26 @@ static const struct drm_bridge_funcs panel_bridge_funcs = {
+ 	.mode_set = panel_bridge_mode_set,
+ };
+ 
++struct fts_panel_bridge {
++	struct drm_bridge bridge;
++};
++
+ static int register_panel_bridge(struct fts_ts_info *info)
+ {
++	struct fts_panel_bridge *panel_bridge;
++
++	panel_bridge = devm_drm_bridge_alloc(&info->client->dev,
++						    struct fts_panel_bridge, bridge,
++						    &panel_bridge_funcs);
++	if (IS_ERR(panel_bridge))
++		return PTR_ERR(panel_bridge);
+ 
++	info->panel_bridge = &panel_bridge->bridge;
++	info->panel_bridge->driver_private = info;
+ #ifdef CONFIG_OF
+-	info->panel_bridge.of_node = info->client->dev.of_node;
++	info->panel_bridge->of_node = info->client->dev.of_node;
+ #endif
+-	INIT_LIST_HEAD(&info->panel_bridge.list);
+-	info->panel_bridge.funcs = &panel_bridge_funcs;
+-	drm_bridge_add(&info->panel_bridge);
++	drm_bridge_add(info->panel_bridge);
+ 
+ 	return 0;
+ }
+@@ -783,6 +791,9 @@ static void unregister_panel_bridge(struct drm_bridge *bridge)
+ {
+ 	struct drm_bridge *node;
+ 
++	if (!bridge)
++		return;
++
+ 	drm_bridge_remove(bridge);
+ 
+ 	if (!bridge->dev) /* not attached */
+@@ -1507,7 +1518,7 @@ static int fts_probe(struct spi_device *client)
+ 	return OK;
+ 
+ probe_error_exit_7:
+-	unregister_panel_bridge(&info->panel_bridge);
++	unregister_panel_bridge(info->panel_bridge);
+ 
+ probe_error_exit_6:
+ 	input_unregister_device(info->input_dev);
+@@ -1547,7 +1558,7 @@ static void fts_remove(struct spi_device *client)
+ 
+ 	fts_proc_remove();
+ 	fts_interrupt_uninstall(info);
+-	unregister_panel_bridge(&info->panel_bridge);
++	unregister_panel_bridge(info->panel_bridge);
+ 	input_unregister_device(info->input_dev);
+ 	destroy_workqueue(info->event_wq);
+ #ifndef FW_UPDATE_ON_PROBE
+diff --git a/fst2/fts.h b/fst2/fts.h
+index dd465d7..6933705 100644
+--- a/fst2/fts.h
++++ b/fst2/fts.h
+@@ -128,7 +128,7 @@ struct fts_ts_info {
+ 	int resume_bit;	/* /< Indicate if screen off/on */
+ 	unsigned int mode;	/* /< Device operating mode (bitmask: msb
+ 				 * indicate if active or lpm) */
+-	struct drm_bridge panel_bridge;
++	struct drm_bridge *panel_bridge;
+ 	struct drm_connector *connector;
+ 	bool is_panel_lp_mode;
+ 	unsigned long touch_id;	/* /< Bitmask for touch id (mapped to input
+diff --git a/ftm5/fts.c b/ftm5/fts.c
+index debcf99..debfb0c 100644
+--- a/ftm5/fts.c
++++ b/ftm5/fts.c
+@@ -122,6 +122,10 @@ static int fts_chip_initialization(struct fts_ts_info *info, int init_type);
+ static int register_panel_bridge(struct fts_ts_info *info);
+ static void unregister_panel_bridge(struct drm_bridge *bridge);
+ 
++struct fts_panel_bridge {
++	struct drm_bridge bridge;
++};
++
+ #if IS_ENABLED(CONFIG_TOUCHSCREEN_OFFLOAD)
+ static void fts_offload_push_coord_frame(struct fts_ts_info *info);
+ #endif
+@@ -5986,8 +5990,7 @@ static bool bridge_is_lp_mode(struct drm_connector *connector)
+ 
+ static void panel_bridge_enable(struct drm_bridge *bridge)
+ {
+-	struct fts_ts_info *info =
+-			container_of(bridge, struct fts_ts_info, panel_bridge);
++	struct fts_ts_info *info = bridge->driver_private;
+ 
+ 	dev_dbg(info->dev, "%s\n", __func__);
+ 	if (!info->is_panel_lp_mode)
+@@ -5996,8 +5999,7 @@ static void panel_bridge_enable(struct drm_bridge *bridge)
+ 
+ static void panel_bridge_disable(struct drm_bridge *bridge)
+ {
+-	struct fts_ts_info *info =
+-			container_of(bridge, struct fts_ts_info, panel_bridge);
++	struct fts_ts_info *info = bridge->driver_private;
+ 
+ 	dev_dbg(info->dev, "%s\n", __func__);
+ 	if (bridge->encoder && bridge->encoder->crtc) {
+@@ -6014,8 +6016,7 @@ static void panel_bridge_mode_set(struct drm_bridge *bridge,
+ 				  const struct drm_display_mode *mode,
+ 				  const struct drm_display_mode *adjusted_mode)
+ {
+-	struct fts_ts_info *info =
+-			container_of(bridge, struct fts_ts_info, panel_bridge);
++	struct fts_ts_info *info = bridge->driver_private;
+ 	bool panel_is_lp_mode;
+ 
+ 	dev_dbg(info->dev, "%s\n", __func__);
+@@ -6055,13 +6056,19 @@ static const struct drm_bridge_funcs panel_bridge_funcs = {
+ 
+ static int register_panel_bridge(struct fts_ts_info *info)
+ {
++	struct fts_panel_bridge *panel_bridge;
++
++	panel_bridge = devm_drm_bridge_alloc(info->dev, struct fts_panel_bridge,
++						    bridge, &panel_bridge_funcs);
++	if (IS_ERR(panel_bridge))
++		return PTR_ERR(panel_bridge);
+ 
++	info->panel_bridge = &panel_bridge->bridge;
++	info->panel_bridge->driver_private = info;
+ #ifdef CONFIG_OF
+-	info->panel_bridge.of_node = info->client->dev.of_node;
++	info->panel_bridge->of_node = info->client->dev.of_node;
+ #endif
+-	INIT_LIST_HEAD(&info->panel_bridge.list);
+-	info->panel_bridge.funcs = &panel_bridge_funcs;
+-	drm_bridge_add(&info->panel_bridge);
++	drm_bridge_add(info->panel_bridge);
+ 
+ 	return 0;
+ }
+@@ -6070,6 +6077,9 @@ static void unregister_panel_bridge(struct drm_bridge *bridge)
+ {
+ 	struct drm_bridge *node;
+ 
++	if (!bridge)
++		return;
++
+ 	drm_bridge_remove(bridge);
+ 
+ 	if (!bridge->dev) /* not attached */
+@@ -7025,7 +7035,7 @@ ProbeErrorExit_7:
+ 	if(info->touchsim.wq)
+ 		destroy_workqueue(info->touchsim.wq);
+ 
+-	unregister_panel_bridge(&info->panel_bridge);
++	unregister_panel_bridge(info->panel_bridge);
+ 
+ #if IS_ENABLED(CONFIG_TOUCHSCREEN_OFFLOAD)
+ 	touch_offload_cleanup(&info->offload);
+@@ -7115,7 +7125,7 @@ static void fts_remove(struct spi_device *client)
+ 
+ 	cpu_latency_qos_remove_request(&info->pm_qos_req);
+ 
+-	unregister_panel_bridge(&info->panel_bridge);
++	unregister_panel_bridge(info->panel_bridge);
+ 
+ 	/* unregister the device */
+ 	input_unregister_device(info->input_dev);
+diff --git a/ftm5/fts.h b/ftm5/fts.h
+index 0d783f3..40ae4b4 100644
+--- a/ftm5/fts.h
++++ b/ftm5/fts.h
+@@ -884,7 +884,7 @@ struct fts_ts_info {
+ 
+ 	struct fts_disp_extinfo extinfo;	/* Display extended info */
+ 
+-	struct drm_bridge panel_bridge;
++	struct drm_bridge *panel_bridge;
+ 	struct drm_connector *connector;
+ 	bool is_panel_lp_mode;
+ #ifdef DYNAMIC_REFRESH_RATE

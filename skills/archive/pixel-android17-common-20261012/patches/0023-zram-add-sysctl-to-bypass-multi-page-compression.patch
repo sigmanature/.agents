@@ -1,0 +1,109 @@
+From 92c6a7bb7dd23f0c2a9a9e02f061319d27574201 Mon Sep 17 00:00:00 2001
+From: Nanzhe Zhao <zhaonanzhe@xiaomi.com>
+Date: Wed, 14 Oct 2026 20:43:05 +0800
+Subject: [PATCH 23/23] zram: add sysctl to bypass multi-page compression
+
+Add the /proc/sys/vm/zram_multi_pages_bypass sysctl to toggle
+multi-page compression at runtime. It defaults to 1 to bypass
+multi-page compression.
+
+Check this sysctl in want_multi_pages_comp() and
+test_multi_pages_comp() to fall back to the single-page path when
+bypassed. Users should reset the zram device before comparing
+performance after toggling the switch.
+
+register_sysctl() takes the table with an explicit ARRAY_SIZE and
+no NULL sentinel, so omit the empty terminator.
+
+Change-Id: I0d4770610a792ab326eb4dacf7e344ba45f8a1b1
+---
+ drivers/block/zram/zram_drv.c | 38 +++++++++++++++++++++++++++++++++++
+ 1 file changed, 38 insertions(+)
+
+diff --git a/drivers/block/zram/zram_drv.c b/drivers/block/zram/zram_drv.c
+index 865ad0c4e7d1..494c5a4f3a03 100644
+--- a/drivers/block/zram/zram_drv.c
++++ b/drivers/block/zram/zram_drv.c
+@@ -29,6 +29,7 @@
+ #include <linux/err.h>
+ #include <linux/idr.h>
+ #include <linux/sysfs.h>
++#include <linux/sysctl.h>
+ #include <linux/debugfs.h>
+ #include <linux/cpuhotplug.h>
+ #include <linux/part_stat.h>
+@@ -2893,6 +2894,28 @@ static void zram_bio_write_page(struct zram *zram, struct bio *bio)
+ }
+ 
+ #ifdef CONFIG_ZRAM_MULTI_PAGES
++/*
++ * Runtime bypass for multi-page (large block) compression.
++ * 1 (default) = bypass: behave as if CONFIG_ZRAM_MULTI_PAGES is off.
++ * 0           = use multi-page compression.
++ * Exposed as /proc/sys/vm/zram_multi_pages_bypass.
++ * NOTE: after toggling, reset zram0 (echo 1 > /sys/block/zram0/reset and
++ * re-setup disksize) before running comparative experiments.
++ */
++static bool zram_multi_pages_bypass __read_mostly = true;
++
++static const struct ctl_table zram_multi_pages_sysctls[] = {
++	{
++		.procname	= "zram_multi_pages_bypass",
++		.data		= &zram_multi_pages_bypass,
++		.maxlen		= sizeof(zram_multi_pages_bypass),
++		.mode		= 0644,
++		.proc_handler	= proc_dobool,
++	},
++};
++
++static struct ctl_table_header *zram_multi_pages_sysctls_header;
++
+ static inline u32 zram_multi_pages_head_index(u32 index)
+ {
+ 	return index & ~((u32)ZCOMP_MULTI_PAGES_NR - 1);
+@@ -2916,6 +2939,9 @@ static bool want_multi_pages_comp(struct zram *zram, struct bio *bio)
+ 	u32 index = bio->bi_iter.bi_sector >> SECTORS_PER_PAGE_SHIFT;
+ 	bool ret;
+ 
++	if (READ_ONCE(zram_multi_pages_bypass))
++		return false;
++
+ 	if (bio->bi_io_vec->bv_len >= ZCOMP_MULTI_PAGES_SIZE)
+ 		return true;
+ 
+@@ -2931,6 +2957,9 @@ static bool test_multi_pages_comp(struct zram *zram, struct bio *bio)
+ 	u32 index = bio->bi_iter.bi_sector >> SECTORS_PER_PAGE_SHIFT;
+ 	bool ret;
+ 
++	if (READ_ONCE(zram_multi_pages_bypass))
++		return false;
++
+ 	slot_lock(zram, index);
+ 	ret = __test_multi_pages_comp(zram, index);
+ 	slot_unlock(zram, index);
+@@ -3653,6 +3682,11 @@ static int __init zram_init(void)
+ 		num_devices--;
+ 	}
+ 
++#ifdef CONFIG_ZRAM_MULTI_PAGES
++	zram_multi_pages_sysctls_header =
++		register_sysctl("vm", zram_multi_pages_sysctls);
++#endif
++
+ 	return 0;
+ 
+ out_error:
+@@ -3662,6 +3696,10 @@ static int __init zram_init(void)
+ 
+ static void __exit zram_exit(void)
+ {
++#ifdef CONFIG_ZRAM_MULTI_PAGES
++	if (zram_multi_pages_sysctls_header)
++		unregister_sysctl_table(zram_multi_pages_sysctls_header);
++#endif
+ 	destroy_devices();
+ }
+ 
+-- 
+2.43.0
+
