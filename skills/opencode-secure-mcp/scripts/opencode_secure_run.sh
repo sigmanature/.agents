@@ -96,7 +96,9 @@ main() {
   [[ -n "$model" ]] || die "--model must not be empty"
 
   require_cmd openssl
-  require_cmd opencode
+  # Pinned to v1 on purpose: this MCP resolves models from the v1 config
+  # (~/.config/opencode). Switch to "opencode" once v2 config carries those providers.
+  require_cmd opencode1
 
   local -a pass_args=()
   if [[ -n "${!pass_env:-}" ]]; then
@@ -121,7 +123,7 @@ main() {
     env_args+=("${env_key}=${api_key}")
   done
 
-  exec env "${env_args[@]}" opencode run -m "$model" "$@"
+  exec env "${env_args[@]}" opencode1 run -m "$model" "$@"
 }
 
 main "$@"
