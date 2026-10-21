@@ -19,8 +19,9 @@ metadata: {"author":"nzzhao","version":"2.0.0"}
     opencode1        -> wrapper: v1 (no env overrides, uses default v1 paths)
     opencode-update  -> symlink to this skill's scripts/opencode-update
 /home/nzzhao/.opencode/bin/                    # binaries, also on PATH
-    opencode2.bin    -> opencode2-v2.1.0.bin   # version-agnostic symlink
-    opencode2-v2.1.0.bin                       # real v2 binaries, old ones kept
+    opencode2.bin    -> opencode2-v2.1.2.bin   # version-agnostic symlink
+    opencode2-v2.1.2.bin                       # real v2 binaries, old ones kept
+    opencode2-v2.1.2.bin.unpatched             # pre-export-patch copy, do not delete
     opencode-v1.bin  -> opencode-v1-1.18.35.bin
     opencode.v1-1.18.35.bak                    # original v1 backup, do not delete
     opencode, opencode1, opencode2             # symlinks into ../cli/ (compat for stale PATH)
@@ -41,7 +42,33 @@ opencode-update 2.1.0           # specific version
 opencode-update --restart       # also restart the background server
 ```
 
-The script pulls `@opencode/cli-linux-x64@<ver>` from npm (the real binary; `@opencode/cli` is only a wrapper package), extracts `package/bin/opencode`, stores it as `opencode2-v<ver>.bin`, verifies `--version`, then atomically repoints `opencode2.bin`. No launcher edits, rollback = point the symlink at an older `opencode2-v*.bin`.
+The script pulls `@opencode/cli-linux-x64@<ver>` from npm (the real binary; `@opencode/cli` is only a wrapper package), extracts `package/bin/opencode`, stores it as `opencode2-v<ver>.bin`, verifies `--version`, applies the export-name patch below, then atomically repoints `opencode2.bin`. No launcher edits, rollback = point the symlink at an older `opencode2-v*.bin`.
+
+## Session export filename (local patch)
+
+v2.1.x hardcodes the export path inside the compiled TUI:
+
+```
+path.join(os.tmpdir(), `session-${crypto.randomUUID()}.${fmt==="markdown"?"md":"json"}`)
+```
+
+so every export is `/tmp/session-<random uuid>.md` and cannot be traced back to a session. v1 used `session-<session id>.md`.
+
+`scripts/opencode-patch-export` rewrites that one statement in the binary to
+`path.join("/home/nzzhao/exports", ...session-<session id>...)`. It is a
+same-length byte replacement (Bun stores module source lengths), smoke-tests the
+result with `--version`, and keeps `<bin>.unpatched`.
+
+```sh
+opencode-patch-export --check      # show old/new statement, write nothing
+opencode-patch-export --dir PATH   # different export directory
+opencode-patch-export --bin PATH   # patch a specific binary
+```
+
+`opencode-update` re-applies it automatically (skip with `--no-export-patch`); a
+failed patch is only a warning. If upstream rewrites the export code the patcher
+exits with `upstream changed the export code` and exports fall back to UUID names.
+Rollback a single binary: `mv <bin>.unpatched <bin>`.
 
 ## Never do this
 

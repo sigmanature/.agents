@@ -9,10 +9,14 @@
 #   ~/.opencode/bin/opencode2-v<version>.bin   real binaries, kept for rollback
 #   ~/.opencode/bin/opencode2.bin  -> newest   version-agnostic symlink
 #
+# After installing, the export-name patch (see opencode-patch-export) is
+# re-applied, because v2.1.x otherwise writes session-<random uuid>.md to /tmp.
+#
 # Usage:
-#   opencode-update            # install the newest released v2
-#   opencode-update 2.1.0      # install a specific version
-#   opencode-update --restart  # also restart the background server afterwards
+#   opencode-update                    # install the newest released v2
+#   opencode-update 2.1.0              # install a specific version
+#   opencode-update --restart          # also restart the background server
+#   opencode-update --no-export-patch  # skip the export filename patch
 set -euo pipefail
 
 BIN_DIR="${OPENCODE_V2_BIN_DIR:-/home/nzzhao/.opencode/bin}"
@@ -21,11 +25,13 @@ CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/opencode/update"
 PKG="@opencode/cli-linux-x64"
 
 restart=false
+patch_export=true
 version=""
 for arg in "$@"; do
   case "$arg" in
     --restart) restart=true ;;
-    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+    --no-export-patch) patch_export=false ;;
+    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
     -*) echo "unknown option: $arg" >&2; exit 2 ;;
     *) version="$arg" ;;
   esac
@@ -56,6 +62,15 @@ else
     *) echo "version check failed: expected $version, got '$got'" >&2; exit 1 ;;
   esac
   echo "installed $got -> $target"
+fi
+
+if [ "$patch_export" = true ]; then
+  patcher="$(dirname "$(readlink -f "$0")")/opencode-patch-export"
+  if [ -x "$patcher" ]; then
+    "$patcher" --bin "$target" || echo "warning: export filename patch failed; exports stay session-<uuid>.md" >&2
+  else
+    echo "warning: $patcher not found; exports stay session-<uuid>.md" >&2
+  fi
 fi
 
 # Atomic switch: ln -sfn replaces the symlink in one rename.
