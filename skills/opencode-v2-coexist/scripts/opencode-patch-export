@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Patch the OpenCode v2 TUI so session export is named after the session ID.
+
+Upstream v2.1.x hardcodes, inside the compiled binary:
+
+    let <v>=path.join(os.tmpdir(),`session-${crypto.randomUUID()}.${fmt==="markdown"?"md":"json"}`)
+
+so every export lands in /tmp as `session-<random uuid>.md`, which cannot be
+matched back to a session. v1 instead used `session-<session id>.md`.
+
+This script rewrites that one statement to:
+
+    let <v>=path.join("<EXPORT_DIR>",`session-${<sess>.id}.${fmt==="json"?"json":"md"}`)
+
+The replacement is padded with spaces to the exact original byte length: the
+Bun single-file executable stores module source lengths, so a length change
+would corrupt the bundle. Nothing else in the binary is touched.
+
+Usage:
+  opencode-patch-export                    # patch the binary behind opencode2.bin
+  opencode-patch-export --check            # report status, change nothing
+  opencode-patch-export --bin PATH         # patch a specific binary
+  opencode-patch-export --dir PATH         # different export directory
+  opencode-patch-export --no-backup        # do not keep <bin>.unpatched
+"""
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+DEFAULT_DIR = "/home/nzzhao/exports"
+DEFAULT_BIN = "/home/nzzhao/.opencode/bin/opencode2.bin"
+
+ANCHOR = b'`session-${crypto.randomUUID()}.${'
+STMT_START = b"let "
+STMT_END = b";"
+UUID_CALL = b"crypto.randomUUID()"
+JOIN_HEAD = rb"\.join\(\w+\(\),`session-"
+FMT_LONG = rb'(\w+)\.format==="markdown"\?"md":"json"'
+FMT_SHORT = rb'\1.format==="json"?"json":"md"'
+
+
+def fail(msg: str) -> "NoReturn":
+    print(f"error: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def locate(data: bytes):
+    """Return (anchor_index, stmt_start, stmt_end) for the export statement."""
+    hits = data.count(ANCHOR)
+    if hits == 0:
+        return None
+    if hits > 1:
+        fail(f"anchor found {hits} times, refusing to guess")
+    i = data.find(ANCHOR)
+    start = data.rfind(STMT_START, max(0, i - 1000), i)
+    end = data.find(STMT_END, i, i + 1000)
+    if start < 0 or end < 0:
+        fail("cannot delimit the export statement around the anchor")
+    return i, start, end
+
+
+def session_var(data: bytes, anchor: int) -> bytes:
+    # The export handler builds its request as sessionID:<var>.id a bit earlier.
+    ctx = data[max(0, anchor - 4000) : anchor]
+    found = re.findall(rb"sessionID:(\w+)\.id", ctx)
+    if not found:
+        fail("cannot find the session variable (sessionID:<var>.id) before the anchor")
+    return found[-1]
+
+
+def build_stmt(stmt: bytes, sess: bytes, export_dir: bytes) -> bytes:
+    new = stmt.replace(UUID_CALL, sess + b".id")
+    new, n = re.subn(JOIN_HEAD, b'.join("' + export_dir + b'",`session-', new, count=1)
+    if n != 1:
+        fail("cannot rewrite the join() call in the export statement")
+    if len(new) > len(stmt):
+        # Reclaim 4 bytes: json->json / markdown->md is the same mapping.
+        new = re.sub(FMT_LONG, FMT_SHORT, new, count=1)
+    if len(new) > len(stmt):
+        fail(
+            "replacement is %d bytes longer than the original; use a shorter --dir"
+            % (len(new) - len(stmt))
+        )
+    return new + b" " * (len(stmt) - len(new))
+
+
+def smoke(binary: str) -> None:
+    try:
+        out = subprocess.run(
+            [binary, "--version"], capture_output=True, text=True, timeout=60
+        )
+    except Exception as exc:  # noqa: BLE001
+        fail(f"patched binary failed to start: {exc}")
+    if out.returncode != 0:
+        fail(f"patched binary --version exited {out.returncode}: {out.stderr.strip()[:400]}")
+    if "v2." not in out.stdout:
+        fail(f"patched binary --version returned unexpected output: {out.stdout.strip()!r}")
+    print(f"smoke test: {out.stdout.strip()}")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(add_help=True)
+    ap.add_argument("--bin", default=DEFAULT_BIN, help=f"binary to patch (default {DEFAULT_BIN})")
+    ap.add_argument("--dir", default=os.environ.get("OPENCODE_EXPORT_DIR", DEFAULT_DIR))
+    ap.add_argument("--check", action="store_true", help="only report current state")
+    ap.add_argument("--no-backup", action="store_true")
+    args = ap.parse_args()
+
+    binary = os.path.realpath(args.bin)
+    if not os.path.isfile(binary):
+        fail(f"binary not found: {binary}")
+    export_dir = args.dir.rstrip("/").encode()
+
+    with open(binary, "rb") as fh:
+        data = fh.read()
+
+    located = locate(data)
+    if located is None:
+        if b'",`session-${' in data and b"session-${crypto.randomUUID()}" not in data:
+            print(f"already patched: {binary}")
+            return
+        fail(f"anchor not found in {binary}; upstream changed the export code")
+
+    anchor, start, end = located
+    stmt = data[start:end]
+    sess = session_var(data, anchor)
+    new_stmt = build_stmt(stmt, sess, export_dir)
+
+    print(f"binary      : {binary}")
+    print(f"old         : {stmt.decode('utf-8', 'replace')}")
+    print(f"new         : {new_stmt.decode('utf-8', 'replace').rstrip()}")
+    print(f"bytes       : {len(data)} -> {len(data)} (unchanged)")
+    print(f"export dir  : {args.dir}")
+    print(f"filename    : session-<session id>.md|json")
+
+    if args.check:
+        print("check only, nothing written")
+        return
+
+    patched = data[:start] + new_stmt + data[end:]
+    if len(patched) != len(data):
+        fail("internal length check failed, aborting")
+
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(binary), prefix=".export-patch.")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(patched)
+        os.chmod(tmp, 0o755)
+        smoke(tmp)
+        if not args.no_backup:
+            backup = binary + ".unpatched"
+            if not os.path.exists(backup):
+                shutil.copy2(binary, backup)
+                print(f"backup      : {backup}")
+        os.replace(tmp, binary)
+        tmp = ""
+    finally:
+        if tmp and os.path.exists(tmp):
+            os.unlink(tmp)
+
+    print(f"patched     : {binary}")
+    print("restart the TUI (and 'opencode service restart') to pick it up")
+
+
+if __name__ == "__main__":
+    main()
