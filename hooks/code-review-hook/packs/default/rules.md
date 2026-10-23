@@ -15,8 +15,8 @@
 6. **无残留**: 不留临时文件、调试打印(除非 DEBUG 开关)、未用变量、死代码。
 7. **注释与提交信息风格**: 新增/修改的注释遵守 comment-style 规则(非 doc 注释
    ≤2 句、WHAT/WHY 不复述代码、禁 filler 与"relies on …, which …"式套娃;
-   规则全文见 `/home/nzzhao/.agents/hooks/comment-polish/rules.md`); 提交信息
-   的审核单元是 `commitmsg` 包。
+   规则全文见 `/home/nzzhao/.agents/hooks/code-review-hook/stages/comment/rules.md`);
+   提交信息的审核单元是 `commitmsg` 包。
 
 ## 审核输出要求
 

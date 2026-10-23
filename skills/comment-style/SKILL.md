@@ -95,13 +95,13 @@ Good:
    hot hook):
 
    ```bash
-   printf '%s' "<snippet>" | python3 /home/nzzhao/.agents/hooks/comment-polish/polish.py
+   printf '%s' "<snippet>" | python3 /home/nzzhao/.agents/hooks/code-review-hook/stages/comment/polish.py
    ```
 
 4. New comments added through the edit/write tools are rewritten
    automatically by the comment-polish hot hook
    (`tool.execute.before`, rules in
-   `/home/nzzhao/.agents/hooks/comment-polish/rules.md`).
+   `/home/nzzhao/.agents/hooks/code-review-hook/stages/comment/rules.md`).
    Bash heredoc/sed edits bypass the hook: write comments through the
    edit/write tools.
 
