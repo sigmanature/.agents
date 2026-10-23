@@ -21,13 +21,14 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-sys.path.insert(0, "/home/nzzhao/.agents/hooks/comment-polish")
-import polish as cp  # noqa: E402
-
 HOOK_DIR = Path(__file__).resolve().parent
+BASE_DIR = HOOK_DIR.parents[1]
+sys.path.insert(0, str(BASE_DIR))
+import gemini_client  # noqa: E402
+
 RULES_FILE = HOOK_DIR / "rules.md"
 LOG_FILE = HOOK_DIR / "hook.log"
-STATE_DIR = Path("/home/nzzhao/.agents/hooks/code-review-hook/commit_state")
+STATE_DIR = BASE_DIR / "commit_state"
 
 GIT_COMMIT_RE = re.compile(r"\bgit\b[^|;&]*\bcommit\b")
 TRAILER_RE = re.compile(
@@ -84,9 +85,9 @@ def polish_message(message: str) -> str | None:
         "\nOutput strict JSON only, newlines escaped as \\n:\n"
         '[{"id":0,"comment":"<rewritten commit message>"}]'
     )
-    reply_text = cp.call_gemini(system, json.dumps({"message": message},
-                                                   ensure_ascii=False))
-    parsed = cp.parse_reply(reply_text)
+    reply_text = gemini_client.call_gemini(
+        system, json.dumps({"message": message}, ensure_ascii=False))
+    parsed = gemini_client.parse_reply(reply_text)
     return parsed.get(0)
 
 

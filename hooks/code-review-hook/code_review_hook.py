@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""code-review-hook: opencode tool.execute.after 钩子脚本。
+"""code-review-hook: 审核与润色钩子的统一入口目录。
 
-opencode 里任何 write/edit 工具执行完成后, 由 hot-hook-shim 调用本脚本, 调用
-Internal deepseek-v4-flash 对刚写入的代码做审核: 摘要注入该次工具输出 (模型可见),
-完整意见存 reviews/ 目录。
+- code_review_hook.py: tool.execute.after 审核引擎 (本文件), 调用
+  Internal deepseek-v4-flash, 摘要注入工具输出, 完整意见存 reviews/。
+- stages/comment: tool.execute.before 注释润色 (Gemini)。
+- stages/commit: tool.execute.before 提交信息润色 (Gemini), 并记录
+  pre-commit HEAD 供本引擎核对 commit 是否真的发生。
+- gemini_client.py: 两个 stage 共用的 Gemini 客户端。
 
 输入 stdin 一行 JSON: {"hook":"tool.execute.after","tool":"write|edit",
   "input":{"args":{"filePath":...}},"context":{"sessionID":...}} (hot-hook-shim 格式);

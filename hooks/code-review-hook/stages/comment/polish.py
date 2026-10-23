@@ -17,22 +17,18 @@ import json
 import os
 import re
 import sys
-import urllib.request
 from datetime import datetime
 from pathlib import Path
 
 HOOK_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(HOOK_DIR.parents[1]))
+import gemini_client  # noqa: E402
+
 RULES_FILE = HOOK_DIR / "rules.md"
 LOG_FILE = HOOK_DIR / "hook.log"
 
-GEMINI_URL = (
-    "http://internal-gateway.invalid/gemini/v1beta/models/"
-    "gemini-3.6-flash:generateContent"
-)
-AUTH_FILE = Path.home() / ".local/share/opencode/auth.json"
 ALLOW_EXT = {".c", ".h"}
 MAX_BLOCKS = 4
-HTTP_TIMEOUT = 8
 
 
 def log(msg: str) -> None:
@@ -95,76 +91,6 @@ def read_rules() -> str:
         return "Keep comments short, factual and natural."
 
 
-def call_gemini(system: str, user_text: str) -> str:
-    if os.environ.get("COMMENT_POLISH_FAKE"):
-        return '{"comments":[{"id":0,"text":"/* polished */"}]}'
-    key = json.loads(AUTH_FILE.read_text(encoding="utf-8"))["Internal-Google"]["key"]
-    body = {
-        "systemInstruction": {"parts": [{"text": system}]},
-        "contents": [{"role": "user", "parts": [{"text": user_text}]}],
-        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1024,
-                             "thinkingConfig": {"thinkingBudget": 0}},
-    }
-    req = urllib.request.Request(
-        GEMINI_URL,
-        data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json", "x-goog-api-key": key},
-    )
-    with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
-        data = json.load(resp)
-    parts = data["candidates"][0]["content"]["parts"]
-    return "".join(p.get("text", "") for p in parts)
-
-
-def _unescape(s: str) -> str:
-    out, i = [], 0
-    while i < len(s):
-        c = s[i]
-        if c == "\\" and i + 1 < len(s):
-            out.append({"n": "\n", "t": "\t", "r": "\r", '"': '"',
-                        "\\": "\\", "'": "'"}.get(s[i + 1], s[i + 1]))
-            i += 2
-            continue
-        out.append(c)
-        i += 1
-    return "".join(out)
-
-
-def parse_reply(reply: str):
-    text = re.sub(r"```[a-zA-Z]*\n?", "", reply).replace("```", "")
-    out = {}
-    for m in re.finditer(r"\[.*?\]", text, re.S):
-        try:
-            items = json.loads(m.group(0))
-        except Exception:
-            continue
-        for item in items if isinstance(items, list) else []:
-            if isinstance(item, dict) and isinstance(item.get("id"), int):
-                t = item.get("text") or item.get("comment")
-                if isinstance(t, str):
-                    out[item["id"]] = t
-    if out:
-        return out
-    m = re.search(r"\{.*\}", text, re.S)
-    if m:
-        try:
-            obj = json.loads(m.group(0))
-            for item in obj.get("comments", []):
-                if isinstance(item, dict) and isinstance(item.get("id"), int):
-                    t = item.get("text") or item.get("comment")
-                    if isinstance(t, str):
-                        out[item["id"]] = t
-        except Exception:
-            pass
-    if out:
-        return out
-    for mm in re.finditer(
-            r'"id"\s*:\s*(\d+)[^{}]*?"(?:text|comment)"\s*:\s*"(.*?)"\s*\}',
-            text, re.S):
-        out[int(mm.group(1))] = _unescape(mm.group(2))
-    return out
-
-
 def rewrite(new_text: str, old_text: str, file_path: str = "") -> str | None:
     """Return the text with new/changed comments polished, or None."""
     old_comments = {t for _, _, _, t in find_comments(old_text)}
@@ -193,12 +119,12 @@ def rewrite(new_text: str, old_text: str, file_path: str = "") -> str | None:
     )
     user_text = json.dumps({"file": file_path, "items": items}, ensure_ascii=False)
     try:
-        reply = call_gemini(system, user_text)
+        reply = gemini_client.call_gemini(system, user_text)
     except Exception as exc:
         log(f"gemini failed for {file_path}: {exc!r}")
         return None
 
-    polished = parse_reply(reply)
+    polished = gemini_client.parse_reply(reply)
     if not polished:
         log(f"no usable reply for {file_path}: {reply.strip()[:120]!r}")
         return None
