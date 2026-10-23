@@ -1,0 +1,13 @@
+# comment-polish 场景包: before 阶段改写新增/变化的 C 注释。
+# action=mutate 时引擎只调用 handler.py, 不参与 review 的规则聚合。
+name: comment-polish
+stage: before
+order: 20
+tools: write,edit
+action: mutate
+rules: rules.md
+timeout: 8
+detect:
+  path_glob:
+    - "*.c"
+    - "*.h"

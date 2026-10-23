@@ -1,0 +1,11 @@
+# commit-polish 场景包: before 阶段改写 git commit -m 的提交信息。
+# action=mutate 时引擎只调用 handler.py, 不参与 review 的规则聚合。
+name: commit-polish
+stage: before
+order: 30
+tools: bash
+action: mutate
+rules: rules.md
+timeout: 8
+detect:
+  command_regex: '\bgit\b[^|;&]*\bcommit\b'
