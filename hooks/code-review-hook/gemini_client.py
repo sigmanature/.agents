@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Shared Gemini client for code-review-hook stages.
 
-stages/comment rewrites new C comments and stages/commit rewrites git commit
-messages; both call the same Internal gateway. The key comes from the opencode
+packs/comment-polish rewrites new C comments and packs/commit-polish rewrites
+git commit messages; both call the same Internal gateway. The key comes from the opencode
 auth file, so the token stays in one place.
 """
 

@@ -91,7 +91,9 @@ def read_rules() -> str:
         return "Keep comments short, factual and natural."
 
 
-def rewrite(new_text: str, old_text: str, file_path: str = "") -> str | None:
+def rewrite(new_text: str, old_text: str, file_path: str = "",
+            rule_text: str | None = None,
+            timeout: float | None = None) -> str | None:
     """Return the text with new/changed comments polished, or None."""
     old_comments = {t for _, _, _, t in find_comments(old_text)}
     targets = [c for c in find_comments(new_text) if c[3] not in old_comments]
@@ -112,14 +114,15 @@ def rewrite(new_text: str, old_text: str, file_path: str = "") -> str | None:
             "code_after": new_text[e:nl if nl >= 0 else len(new_text)].strip()[:120],
         })
 
-    system = read_rules() + (
+    system = (rule_text if rule_text is not None else read_rules()) + (
         "\nOutput strict JSON only, newlines escaped as \\n:\n"
         '[{"id":<int>,"comment":"<rewritten comment>"}]\n'
         "Keep each comment's marker style and indentation."
     )
     user_text = json.dumps({"file": file_path, "items": items}, ensure_ascii=False)
     try:
-        reply = gemini_client.call_gemini(system, user_text)
+        reply = gemini_client.call_gemini(
+            system, user_text, timeout=timeout or gemini_client.HTTP_TIMEOUT)
     except Exception as exc:
         log(f"gemini failed for {file_path}: {exc!r}")
         return None
