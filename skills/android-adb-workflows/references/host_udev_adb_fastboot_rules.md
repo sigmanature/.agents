@@ -63,6 +63,25 @@ If extra vendor IDs are really needed, add only those lines in a file with a
 **different** name, e.g. `/etc/udev/rules.d/60-android-local.rules`, so it does
 not shadow `/usr/lib/udev/rules.d/51-android.rules`.
 
+## Fastboot device not listed: check order
+
+1. `lsusb` must show the device first. If it does not, udev is irrelevant:
+   the problem is enumeration (cable, port, hub, power, or the phone is not
+   actually in fastboot).
+2. Check the node: `ls -l /dev/bus/usb/BBB/DDD`. `root:root 0644` means no
+   rule matched; a vendor-level rule is enough for every product ID.
+3. Run `sudo fastboot devices` as a decisive test: root sees the device but
+   the user does not -> permissions/rules. Neither sees it -> protocol or
+   enumeration, not udev.
+4. Verify the interface is really fastboot:
+   `lsusb -v -d VVVV:PPPP | grep -E 'bInterfaceClass|bInterfaceSubClass|bInterfaceProtocol'`
+   Fastboot uses class `ff`, subclass `42`, protocol `03`.
+5. adb reporting state `recovery` or `sideload` is not fastboot;
+   `fastboot devices` is legitimately empty in those states.
+6. Repeated `new full-speed USB device number N` lines **without**
+   `New USB device found`, plus `device descriptor read/64, error -71`,
+   point to unstable enumeration, not to udev rules.
+
 ## Case study (this host, 2026-11-02, Ubuntu 24.04 / udev 255)
 
 - `/home/nzzhao/下载/androids.rules` was syntactically valid (only comma-space
