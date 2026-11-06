@@ -14,7 +14,7 @@ from pathlib import Path
 
 GEMINI_URL = (
     "http://internal-gateway.invalid/gemini/v1beta/models/"
-    "gemini-3.6-flash:generateContent"
+    "gemini-3.8-flash:generateContent"
 )
 AUTH_FILE = Path.home() / ".local/share/opencode/auth.json"
 HTTP_TIMEOUT = 8
