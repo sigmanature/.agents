@@ -209,3 +209,82 @@ adb shell 'su -c "chmod 755 /data/local/tmp/runqlat; timeout 4 /data/local/tmp/r
 
 一句话：**方法本身与机型无关，产物只跟“目标设备的 BTF + 内核特性”绑定**；
 树只提供 libbpf/bcc 源码，跟厂商用的 clang/gcc 版本没有关系。
+
+## 边界：什么时候必须走 Soong，什么时候可以直编
+
+一个 bcc 工具分两部分，边界只存在于其中一半：
+
+```text
+X.bpf.c          内核字节码：永远可以 host 直编。与 libc 无关，
+                 唯一约束是 vmlinux.h 要匹配目标内核。
+X.c + helpers    用户态 loader：边界在这里，由它的链接闭包决定。
+```
+
+**边界 = loader 的链接闭包**：
+
+```text
+闭包 ⊆ { POSIX libc, libbpf, libelf, libz, libzstd }
+且每一项都能拿到 aarch64 ELF 静态版
+  -> host 直编
+
+闭包里出现只以 Android/bionic 形式存在的库
+（libunwindstack、libdexfile_support、liblog、libbase、libcutils、
+  libprocessgroup、libnativehelper 等）
+  -> 必须 Soong
+```
+
+**三档分类**：
+
+```text
+档 1  纯 POSIX + libbpf，host 直编：
+      runqlat、biolatency、biotop、cachestat、cpudist、exitsnoop、
+      offwaketime、syscount、mm_fault、tasktime、pg_lifecycle
+
+档 2  依赖 Android 专有静态库，只能 Soong：
+      mem_use（libunwindstack + libdexfile_support + liblzma + cxxabi）、
+      任何用 android::base / liblog 的工具
+
+档 3  源码或内核配置问题，与构建方式无关：
+      bindsnoop（树里 6.8 的 vmlinux.h 没有 inet_sock.bind_address_no_port，
+                 换设备 BTF 生成的 vmlinux.h 可解）
+      execsnoop（编得过，但设备内核没开 syscalls/sys_enter_execve
+                 tracepoint）
+```
+
+**30 秒判定法**：
+
+```text
+1) 看 Android.bp 里该工具的 static_libs/shared_libs：
+   只有 libbpf/libelf/libz/libzstd/libc/libm/libdl/libpthread -> 档 1
+   出现别的 Android 库                                        -> 档 2
+
+2) 看源码 include：
+   cxxabi.h、unwindstack/*、android-base/*、log/log.h         -> 档 2
+
+3) 直接试：
+   undefined reference 全是 libc/libbpf 的 -> 补 helper 后直编
+   出现 _Unwind_*、android::*、unwindstack::*              -> 档 2
+```
+
+**为什么 glibc 与 bionic 的差异不构成根本障碍**：静态产物只通过 syscall 与
+内核交互，设备上的 bionic 不参与；差异只在链接期（`__errno`、
+`__strlen_chk`、`__cxa_demangle`、limits.h 传递性），可以用 shim /
+`-include` / 补 `-lstdc++` 绕过。反过来，libunwindstack 这类库是按 bionic +
+Android linker 编的，要在 host 编就得把 libbase -> liblog -> libcutils 整条
+链一起移植，工作量接近 porting。
+
+所以判断标准是**“这条依赖链能不能用交叉 gcc 从源码重编出 glibc 版本”**，
+不是“是不是 Android 代码”。
+
+**还有一条非技术边界**：
+
+```text
+adb push 到 /data/local/tmp + su 跑
+  -> host 直编够用
+
+要进 /system/bin、开机自启、特定 SELinux domain、随 OTA 发版
+  -> 必须 Soong（模块声明/签名/avc/init.rc）
+```
+
+一句话总结：只要 loader 能靠“libc + libbpf + libelf”编出来，就和机型无关；
+一旦依赖 Android 平台库，就只剩 Soong 一条路。
