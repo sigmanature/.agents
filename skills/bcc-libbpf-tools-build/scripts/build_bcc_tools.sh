@@ -1,71 +1,85 @@
 #!/usr/bin/env bash
-# bcc libbpf-tools AOSP 编译脚本
+# bcc libbpf-tools 交叉编译脚本（host 直编，不经过 Soong）
 #
 # 用户最终体验：
-#   在 AOSP 代码树的任意位置，运行一条命令，指定"要编哪个/哪些工具"，
-#   脚本自动完成：source envsetup → lunch → 铺 BOLT 占位配置 → 必要时让
-#   soong 生成 ninja 规则 → 用 ninja 直接编译指定产物 → 把编好的二进制
-#   收集到一个目录方便 adb push。中间那些"预期会报错但其实是正常的"步骤
-#   （SOONG_ONLY 生成规则那一步）由脚本自己判断并吞掉，用户只看到最终
-#   的成功/失败结果和产物列表。
+#   给一棵 AOSP 代码树和工具名，脚本用 host 的 clang/bpftool/交叉 gcc 直接
+#   编出 aarch64 静态二进制，打印路径，可选收集到一个目录方便 adb push。
+#   全程不 source envsetup、不 lunch、不改 Android.bp、不生成 soong 规则。
 #
 # 用法：
-#   build_bcc_tools.sh --tree /home/docker/p3/vendor \
-#                       --lunch miodm_pudding-feature_cn-userdebug \
-#                       --tool mem_use
+#   build_bcc_tools.sh --tree /home/nzzhao/learn_os/android17 --tool pg_lifecycle
 #
-#   build_bcc_tools.sh --tree /home/docker/p3/vendor \
-#                       --lunch miodm_pudding-feature_cn-userdebug \
-#                       --all --out /tmp/bcc_bin
+#   build_bcc_tools.sh --tree /home/nzzhao/learn_os/android17 \
+#                       --tool pg_lifecycle --tool tasktime --out /tmp/bcc_bin
 #
 # 必须的参数：
-#   --tree   AOSP 代码树根目录（source build/envsetup.sh 时所在目录）
-#   --lunch  lunch target，例如 miodm_pudding-feature_cn-userdebug
+#   --tree   AOSP 代码树根目录（含 external/bcc/libbpf-tools 和 external/libbpf）
 #
-# 编译目标（三者之一，必须指定）：
-#   --tool NAME      编译单个工具，可重复传多次编多个
-#   --all             编译 external/bcc/libbpf-tools 下探测到的全部工具
-#   --gen-rules-only  只执行"让 soong 生成 ninja 规则"这一步，不编译
+# 编译目标（二者之一，必须指定）：
+#   --tool NAME   编译单个工具，可重复传多次编多个
+#   --all         编译 external/bcc/libbpf-tools 下所有自包含工具
+#                 （有 X.bpf.c 且 X.c 存在；依赖额外 static_libs 的工具会失败并提示）
 #
 # 可选参数：
 #   --out DIR         编译产物的收集目录（默认不收集，只打印产物路径）
-#   --force-gen-rules  即使看起来规则是新的，也强制重新跑 SOONG_ONLY 生成
-#   --jobs N          传给 ninja 的 -j 参数，默认 nproc
+#   --build-dir DIR   中间产物目录（默认 <tree>/out/bpf_tools_hostbuild）
+#   --arch NAME       目标架构，默认 arm64
+#   --jobs N          并行编译 job 数，默认 2/3 nproc
+#   --strip / --no-strip
+#                     是否 strip 产物（默认 strip；--no-strip 保留符号/调试信息）
+#   --rebuild-libbpf  强制重新交叉编译 libbpf.a（默认按源码 mtime 自动判断）
+#   --vmlinux FILE    用指定 vmlinux.h（建议用目标设备 /sys/kernel/btf/vmlinux 生成）
+#                     覆盖树里 libbpf-tools/<arch>/vmlinux.h，跨机型/内核版本时必用
+#   --lunch TARGET    兼容旧调用，仅接受并忽略（本脚本不走 Soong）
 #   -v/--verbose      打印每一步执行的完整命令
 #
-# 退出码：0=成功；非0=失败，并在 stderr 给出是哪一步失败、原始报错摘录。
+# 依赖（host）：
+#   - AOSP 树：external/libbpf/src、external/bcc/libbpf-tools
+#   - 交叉工具链：aarch64-linux-gnu-gcc / ar / strip（Debian: g++-aarch64-linux-gnu）
+#   - 静态库：libelf.a / libz.a / libzstd.a（Debian: libelf-dev:arm64 等）
+#   - bpftool（host 版，用于 gen skeleton）
+#
+# 退出码：0=成功；非0=失败，并给出失败的工具名和原始报错摘录。
 
-set -u
+set -u -o pipefail
+
 SELF="$(basename "$0")"
-
-TREE=""
-LUNCH_TARGET=""
-TOOLS=()
-DO_ALL=0
-GEN_ONLY=0
-COLLECT_OUT_DIR=""
-FORCE_GEN=0
-JOBS="$(nproc 2>/dev/null || echo 4)"
-VERBOSE=0
-
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 log()  { echo "[$SELF] $*" >&2; }
-vlog() { [ "$VERBOSE" = 1 ] && echo "[$SELF][v] $*" >&2 || true; }
+vlog() { [ "$VERBOSE" = 1 ] && echo "[$SELF][v]" "$*" >&2 || true; }
 die()  { echo "[$SELF][ERROR] $*" >&2; exit 1; }
 
 usage() {
-	sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'
 }
+
+TREE=""
+TOOLS=()
+DO_ALL=0
+COLLECT_OUT_DIR=""
+BUILD_ROOT=""
+ARCH="arm64"
+_nproc="$(nproc 2>/dev/null || echo 4)"
+JOBS=$(( _nproc * 2 / 3 )); [ "$JOBS" -lt 2 ] && JOBS=2
+DO_STRIP=1
+FORCE_LIBBPF=0
+VMLINUX_OVERRIDE=""
+VERBOSE=0
 
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--tree) TREE="$2"; shift 2 ;;
-	--lunch) LUNCH_TARGET="$2"; shift 2 ;;
 	--tool) TOOLS+=("$2"); shift 2 ;;
 	--all) DO_ALL=1; shift ;;
-	--gen-rules-only) GEN_ONLY=1; shift ;;
 	--out) COLLECT_OUT_DIR="$2"; shift 2 ;;
-	--force-gen-rules) FORCE_GEN=1; shift ;;
+	--build-dir) BUILD_ROOT="$2"; shift 2 ;;
+	--arch) ARCH="$2"; shift 2 ;;
 	--jobs) JOBS="$2"; shift 2 ;;
+	--strip) DO_STRIP=1; shift ;;
+	--no-strip) DO_STRIP=0; shift ;;
+	--rebuild-libbpf) FORCE_LIBBPF=1; shift ;;
+	--vmlinux) VMLINUX_OVERRIDE="$2"; shift 2 ;;
+	--lunch) shift 2 ;;
 	-v|--verbose) VERBOSE=1; shift ;;
 	-h|--help) usage; exit 0 ;;
 	*) die "未知参数: $1 (用 -h 查看用法)" ;;
@@ -73,218 +87,299 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "$TREE" ] || die "必须指定 --tree <AOSP代码树根目录>"
-[ -n "$LUNCH_TARGET" ] || die "必须指定 --lunch <lunch target>"
 [ -d "$TREE" ] || die "--tree 目录不存在: $TREE"
-[ -f "$TREE/build/envsetup.sh" ] || die "--tree 不是合法的 AOSP 代码树根目录(缺 build/envsetup.sh): $TREE"
-
-if [ "$GEN_ONLY" = 0 ] && [ "${#TOOLS[@]}" -eq 0 ] && [ "$DO_ALL" = 0 ]; then
-	die "必须指定 --tool NAME（可多次）或 --all 或 --gen-rules-only"
+if [ "$DO_ALL" = 0 ] && [ "${#TOOLS[@]}" -eq 0 ]; then
+	die "必须指定 --tool NAME（可多次）或 --all"
 fi
 
-NINJA="$TREE/prebuilts/build-tools/linux-x86/bin/ninja"
-[ -x "$NINJA" ] || die "找不到树内 ninja: $NINJA"
+TOOLS_SRC="$TREE/external/bcc/libbpf-tools"
+LIBBPF_SRC="$TREE/external/libbpf/src"
+[ -d "$TOOLS_SRC" ] || die "找不到 $TOOLS_SRC"
+[ -d "$LIBBPF_SRC" ] || die "找不到 $LIBBPF_SRC"
+[ -f "$TOOLS_SRC/$ARCH/vmlinux.h" ] || die "找不到 $TOOLS_SRC/$ARCH/vmlinux.h"
 
-BCC_DIR="$TREE/external/bcc/libbpf-tools"
-[ -d "$BCC_DIR" ] || die "找不到 external/bcc/libbpf-tools，代码树里 bcc 仓库还没放好: $BCC_DIR"
+BUILD_ROOT="${BUILD_ROOT:-$TREE/out/bpf_tools_hostbuild}"
+INC_DIR="$BUILD_ROOT/inc"
+LIBBPF_OUT="$BUILD_ROOT/libbpf-$ARCH"
+OUT_DIR_TMP="$BUILD_ROOT/out-$ARCH"
+mkdir -p "$INC_DIR/bpf" "$LIBBPF_OUT" "$OUT_DIR_TMP" || die "创建中间目录失败: $BUILD_ROOT"
 
 # ---------------------------------------------------------------------------
-# 第1步：source envsetup + lunch。
-# 必须在同一个脚本/子shell里完成后续所有步骤，因为这些环境变量和 shell 函数
-# 不会跨进程继承；这正是用户笔记里反复强调"不能换终端窗口"的原因。
+# 工具链探测
 # ---------------------------------------------------------------------------
-log "进入代码树: $TREE"
-cd "$TREE" || die "无法进入代码树目录"
+case "$ARCH" in
+arm64) CROSS_PREFIX="aarch64-linux-gnu"; BPF_ARCH_DEF="__TARGET_ARCH_arm64" ;;
+arm)   CROSS_PREFIX="arm-linux-gnueabi"; BPF_ARCH_DEF="__TARGET_ARCH_arm" ;;
+x86_64) CROSS_PREFIX="x86_64-linux-gnu"; BPF_ARCH_DEF="__TARGET_ARCH_x86" ;;
+*) die "不支持的 --arch: $ARCH" ;;
+esac
 
-log "source build/envsetup.sh ..."
-# envsetup.sh 会打印大量 "正常但吓人" 的输出（符号链接警告/代理 407 等），
-# 一律吞掉到日志文件，只在失败时回显。
-ENVSETUP_LOG="$(mktemp)"
-# shellcheck disable=SC1091
-if ! source build/envsetup.sh > "$ENVSETUP_LOG" 2>&1; then
-	log "envsetup.sh 输出（失败时的完整内容）："
-	cat "$ENVSETUP_LOG" >&2
-	rm -f "$ENVSETUP_LOG"
-	die "source build/envsetup.sh 失败"
-fi
-rm -f "$ENVSETUP_LOG"
+CROSS_GCC="${CROSS_PREFIX}-gcc"
+CROSS_GXX="${CROSS_PREFIX}-g++"
+CROSS_AR="${CROSS_PREFIX}-ar"
+CROSS_STRIP="${CROSS_PREFIX}-strip"
+command -v "$CROSS_GCC" >/dev/null 2>&1 || die "找不到交叉编译器 $CROSS_GCC（apt install gcc-${CROSS_PREFIX#*-})"
+command -v "$CROSS_AR" >/dev/null 2>&1 || die "找不到 $CROSS_AR"
 
-# 注意：$ANDROID_BUILD_TOP 是在 lunch 内部（set_stuff_for_environment）才被
-# 设置的，source envsetup.sh 本身不设置它。这里只能先确认 lunch 这个 shell
-# 函数确实已经加载成功。
-if ! type -t lunch | grep -q function; then
-	die "source build/envsetup.sh 后 'lunch' 不是一个 shell 函数，说明 source 没有在当前 shell 生效（检查是否误用了 bash build/envsetup.sh）"
-fi
-log "envsetup OK (lunch 函数已加载)"
+# clang：优先用树里最新的 prebuilt，回退到 PATH 里的 clang
+CLANG=""
+for c in "$TREE"/prebuilts/clang/host/linux-x86/clang-r*/bin/clang; do
+	[ -x "$c" ] && CLANG="$c"
+done
+[ -n "$CLANG" ] || CLANG="$(command -v clang || true)"
+[ -n "$CLANG" ] || die "找不到 clang（树里没有 prebuilts/clang，PATH 里也没有）"
+vlog "clang: $CLANG"
 
-log "lunch $LUNCH_TARGET ..."
-LUNCH_LOG="$(mktemp)"
-if ! lunch "$LUNCH_TARGET" > "$LUNCH_LOG" 2>&1; then
-	cat "$LUNCH_LOG" >&2
-	rm -f "$LUNCH_LOG"
-	die "lunch $LUNCH_TARGET 失败"
-fi
-vlog "lunch 输出:"; [ "$VERBOSE" = 1 ] && cat "$LUNCH_LOG" >&2
-rm -f "$LUNCH_LOG"
+BPFTOOL="$(command -v bpftool || true)"
+[ -n "$BPFTOOL" ] || BPFTOOL="/usr/sbin/bpftool"
+[ -x "$BPFTOOL" ] || die "找不到 bpftool（需要它来 gen skeleton）"
+vlog "bpftool: $BPFTOOL"
 
-if [ -z "${TARGET_PRODUCT:-}" ]; then
-	die "lunch 后 \$TARGET_PRODUCT 为空，lunch target 可能不存在: $LUNCH_TARGET"
+# 静态库探测（取交叉 sysroot 下的版本）
+CROSS_LIBDIR="/usr/lib/$CROSS_PREFIX"
+find_static_lib() {
+	local name="$1" d
+	for d in "$CROSS_LIBDIR" "/usr/lib/gcc-cross/$CROSS_PREFIX"/*; do
+		[ -f "$d/$name" ] && { echo "$d/$name"; return 0; }
+	done
+	return 1
+}
+LIBELF="$(find_static_lib libelf.a || true)"
+LIBZ="$(find_static_lib libz.a || true)"
+LIBZSTD="$(find_static_lib libzstd.a || true)"
+[ -n "$LIBELF" ] || die "找不到 $CROSS_LIBDIR/libelf.a（apt install libelf-dev:${ARCH/arm64/arm64})"
+[ -n "$LIBZ" ] || die "找不到 $CROSS_LIBDIR/libz.a（apt install zlib1g-dev:${ARCH/arm64/arm64})"
+[ -z "$LIBZSTD" ] && log "警告：没有 libzstd.a，若 libelf 带 zstd 支持会链接失败"
+vlog "libelf: $LIBELF"; vlog "libz: $LIBZ"; [ -n "$LIBZSTD" ] && vlog "libzstd: $LIBZSTD"
+
+# 可选：用目标设备自己的 BTF 生成的 vmlinux.h 覆盖树里的旧头
+VMLINUX_INC=""
+if [ -n "$VMLINUX_OVERRIDE" ]; then
+	[ -f "$VMLINUX_OVERRIDE" ] || die "--vmlinux 文件不存在: $VMLINUX_OVERRIDE"
+	VMLINUX_INC="$BUILD_ROOT/vmlinux-$ARCH"
+	mkdir -p "$VMLINUX_INC"
+	ln -sf "$(readlink -f "$VMLINUX_OVERRIDE")" "$VMLINUX_INC/vmlinux.h"
+	log "使用自定义 vmlinux.h: $VMLINUX_OVERRIDE"
 fi
-if [ -z "${ANDROID_BUILD_TOP:-}" ]; then
-	die "lunch 后 \$ANDROID_BUILD_TOP 仍为空，lunch 可能没有正确完成"
-fi
-if [ "$(readlink -f "$ANDROID_BUILD_TOP")" != "$(readlink -f "$TREE")" ]; then
-	die "ANDROID_BUILD_TOP=$ANDROID_BUILD_TOP 与 --tree=$TREE 不一致，可能传错了代码树目录"
-fi
-log "lunch OK, TARGET_PRODUCT=$TARGET_PRODUCT TARGET_BUILD_VARIANT=${TARGET_BUILD_VARIANT:-?} ANDROID_BUILD_TOP=$ANDROID_BUILD_TOP"
+
+# 给 <bpf/bpf_helpers.h> 这种 include 造 bpf/ 目录（AOSP 的 libbpf 头是平铺的）
+for h in "$LIBBPF_SRC"/*.h; do
+	ln -sf "$h" "$INC_DIR/bpf/$(basename "$h")"
+done
 
 # ---------------------------------------------------------------------------
-# 第2步：铺一份 BOLT 占位配置（幂等，已存在就跳过）。
-# 这是 SOONG_ONLY 模式下的已知坑：bolt_profiles.json 平时由 make 流程铺出来，
-# SOONG_ONLY 模式没人铺，开了 bolt:true 的模块在分析阶段会直接报错退出。
+# 第 1 步：交叉编译 libbpf.a（aarch64 ELF，不是 Soong 的 LTO bitcode）
+# 只依赖宿主上的 libelf/libz，源码 mtime 不变就复用。
 # ---------------------------------------------------------------------------
-BOLT_JSON="out/toolchain/pgo-profiles/bolt/bolt_profiles.json"
-if [ -f "$BOLT_JSON" ]; then
-	log "BOLT 占位配置已存在，跳过: $BOLT_JSON"
-elif [ ! -d toolchain/pgo-profiles/bolt ]; then
-	log "树内没有 toolchain/pgo-profiles/bolt 模板目录，说明这棵树不需要 BOLT 占位配置，跳过"
+LIBBPF_A="$LIBBPF_OUT/libbpf.a"
+LIBBPF_STAMP="$LIBBPF_OUT/.stamp"
+need_libbpf=1
+if [ "$FORCE_LIBBPF" = 0 ] && [ -f "$LIBBPF_A" ] && [ -f "$LIBBPF_STAMP" ]; then
+	newest=$(find "$LIBBPF_SRC" -maxdepth 1 \( -name '*.c' -o -name '*.h' \) -newer "$LIBBPF_STAMP" -print -quit 2>/dev/null)
+	[ -z "$newest" ] && need_libbpf=0
+fi
+
+if [ "$need_libbpf" = 1 ]; then
+	log "交叉编译 libbpf.a（$ARCH，CC=$CROSS_GCC）..."
+	LBOBJ="$LIBBPF_OUT/obj"
+	rm -rf "$LBOBJ"
+	if ! make -C "$LIBBPF_SRC" -j "$JOBS" \
+			CC="$CROSS_GCC" AR="$CROSS_AR" \
+			BUILD_STATIC_ONLY=1 OBJDIR="$LBOBJ" DESTDIR="$LIBBPF_OUT/destdir" install > "$LIBBPF_OUT/build.log" 2>&1; then
+		log "libbpf 编译失败，日志尾部："
+		tail -25 "$LIBBPF_OUT/build.log" >&2
+		die "交叉编译 libbpf 失败（完整日志 $LIBBPF_OUT/build.log）"
+	fi
+	cp -f "$LBOBJ/libbpf.a" "$LIBBPF_A" || die "复制 libbpf.a 失败"
+	touch "$LIBBPF_STAMP"
+	log "libbpf.a 就绪: $LIBBPF_A"
 else
-	log "铺 BOLT 占位配置 ..."
-	mkdir -p out/toolchain/pgo-profiles || die "创建 out/toolchain/pgo-profiles 失败"
-	cp -r toolchain/pgo-profiles/bolt out/toolchain/pgo-profiles/ \
-		|| die "拷贝 BOLT 占位配置失败"
-	[ -f "$BOLT_JSON" ] || die "拷贝后仍未找到 $BOLT_JSON，铺 BOLT 配置失败"
-	log "BOLT 占位配置已铺好"
+	vlog "复用已有 libbpf.a: $LIBBPF_A"
 fi
 
 # ---------------------------------------------------------------------------
-# 第3步：必要时让 soong 生成 ninja 编译规则（SOONG_ONLY=true m <任意模块名>）。
-# 这一步必然以报错结束（kati 阶段的 "multiple rules generate ..." 错误），
-# 只要在那之前没有出现 "error:" 开头的行，就认为规则生成成功。
-#
-# 幂等判断：用 stamp 文件而不是 ninja 文件 mtime。soong_build 被中断时会把
-# build.<product>.ninja 写成半截（mtime 很新但内容截断），只看 mtime 会误判。
-# stamp 只在下面判定“规则生成成功”之后 touch，改过 Android.bp 后自然过期。
+# 第 2 步：解析 Android.bp，拿到某个工具的额外源文件和额外依赖
 # ---------------------------------------------------------------------------
-COMBINED_NINJA="out/combined-${TARGET_PRODUCT}.ninja"
-RULES_STAMP="out/soong/.bcc_libbpf_rules.ok"
-NEED_GEN=1
-if [ "$FORCE_GEN" = 0 ] && [ -f "$COMBINED_NINJA" ] && [ -f "$RULES_STAMP" ] &&
-	[ "$RULES_STAMP" -nt "$BCC_DIR/Android.bp" ] && [ "$RULES_STAMP" -nt "$COMBINED_NINJA" ]; then
-	NEED_GEN=0
-	log "编译规则已完整生成且未过期（$RULES_STAMP 比 $BCC_DIR/Android.bp 新），跳过规则生成"
-fi
-
-if [ "$NEED_GEN" = 1 ]; then
-	log "让 soong 生成编译规则（SOONG_ONLY=true m mem_use），这一步预计耗时 4-5 分钟 ..."
-	log "注意：这一步最后一定会打印 'ninja failed with: exit status 1'，这是正常的，脚本会自动判断是否真的失败"
-	GEN_LOG="$(mktemp)"
-	# 用任意一个已有模块名触发规则生成；不是要编译它。
-	SOONG_ONLY=true m mem_use > "$GEN_LOG" 2>&1
-	if grep -qE '^error:' "$GEN_LOG"; then
-		log "规则生成阶段出现了真实的 error:，完整日志如下："
-		cat "$GEN_LOG" >&2
-		rm -f "$GEN_LOG"
-		die "SOONG_ONLY 生成规则失败（看到 error: 开头的行，不是预期的收尾报错）"
-	fi
-	if ! grep -qE "ninja failed with|ninja: build stopped" "$GEN_LOG"; then
-		log "没有看到预期的收尾报错（ninja failed with / build stopped），可能规则没有生成完整，完整日志如下："
-		cat "$GEN_LOG" >&2
-		rm -f "$GEN_LOG"
-		die "SOONG_ONLY 生成规则结果不符合预期"
-	fi
-	rm -f "$GEN_LOG"
-	[ -f "$COMBINED_NINJA" ] || die "规则生成后仍未找到 $COMBINED_NINJA"
-	touch "$RULES_STAMP" || die "写入规则 stamp 失败: $RULES_STAMP"
-	log "编译规则生成完成: $COMBINED_NINJA"
-fi
-
-if [ "$GEN_ONLY" = 1 ]; then
-	log "仅生成规则模式(--gen-rules-only)，到此结束"
-	exit 0
-fi
-
-# ---------------------------------------------------------------------------
-# 第4步：确定要编译的目标路径列表。
-# ninja 不认模块名，只认 out/soong/.intermediates/... 下的具体路径，所以要
-# 从已生成的 build.$TARGET_PRODUCT.*.ninja 里把路径捞出来。
-# parse_symbol / parse_dbg_fun 这两个工具在 elf/ 子目录下，路径多一层。
-# ---------------------------------------------------------------------------
-ARCH_DIR_PATTERN='android[a-z0-9_.-]*'
-discover_target_path() {
-	local tool="$1"
-	local hit
-	# shellcheck disable=SC2086
-	hit=$(grep -hoE "out/soong/\.intermediates/external/bcc/libbpf-tools/(elf/)?${tool}/${ARCH_DIR_PATTERN}/unstripped/${tool}" \
-		out/soong/build."${TARGET_PRODUCT}".*.ninja 2>/dev/null \
-		| sed 's#/unstripped/#/#' | sort -u | head -1)
-	echo "$hit"
+bp_srcs_of() {
+	local tool="$1" f="$TOOLS_SRC/Android.bp"
+	awk -v name="$tool" '
+		$0 ~ "name: *\"" name "\"" { inblk = 1 }
+		inblk && /srcs: *\[/ { insrcs = 1 }
+		insrcs {
+			while (match($0, /"[^"]+\.c"/)) {
+				s = substr($0, RSTART + 1, RLENGTH - 2); print s
+				$0 = substr($0, RSTART + RLENGTH)
+			}
+			if ($0 ~ /\]/) { insrcs = 0 }
+		}
+		inblk && /^[ \t]*\}/ { exit }
+	' "$f" 2>/dev/null | sort -u
 }
 
-TARGET_PATHS=()
-if [ "$DO_ALL" = 1 ]; then
-	log "自动发现 external/bcc/libbpf-tools 下的全部产物路径 ..."
-	mapfile -t TARGET_PATHS < <(
-		grep -hoE "out/soong/\.intermediates/external/bcc/libbpf-tools/[a-z_/]*/${ARCH_DIR_PATTERN}/unstripped/[a-z_]*" \
-			out/soong/build."${TARGET_PRODUCT}".*.ninja 2>/dev/null \
-			| sed 's#/unstripped/#/#' | sort -u
-	)
-	[ "${#TARGET_PATHS[@]}" -gt 0 ] || die "没有发现任何 libbpf-tools 产物路径，规则生成可能不完整"
-	log "发现 ${#TARGET_PATHS[@]} 个产物路径"
-else
-	for tool in "${TOOLS[@]}"; do
-		path="$(discover_target_path "$tool")"
-		if [ -z "$path" ]; then
-			die "没有在编译规则里找到工具 '$tool' 的产物路径，检查：1) 工具名是否正确 2) Android.bp 是否已包含该模块 3) 是否需要 --force-gen-rules 重新生成规则"
-		fi
-		TARGET_PATHS+=("$path")
-	done
-fi
+bp_static_libs_of() {
+	local tool="$1" f="$TOOLS_SRC/Android.bp"
+	awk -v name="$tool" '
+		$0 ~ "name: *\"" name "\"" { inblk = 1 }
+		inblk && /static_libs: *\[/ { inlibs = 1 }
+		inlibs {
+			while (match($0, /"[^"]+"/)) {
+				s = substr($0, RSTART + 1, RLENGTH - 2); print s
+				$0 = substr($0, RSTART + RLENGTH)
+			}
+			if ($0 ~ /\]/) { inlibs = 0 }
+		}
+		inblk && /^[ \t]*\}/ { exit }
+	' "$f" 2>/dev/null | sort -u
+}
 
 # ---------------------------------------------------------------------------
-# 第5步：ninja 编译。
-# 固定使用 -f out/combined-xxx.ninja（直接指 build.xxx.ninja 会报
-# unknown pool name 'highmem_pool'）和 -w dupbuild=warn（这棵树里有几个
-# 和 bcc 无关的 vendor/etc 打包文件被重复定义，降级成警告忽略即可）。
+# 第 3 步：逐个工具编译
 # ---------------------------------------------------------------------------
-log "开始编译 ${#TARGET_PATHS[@]} 个目标 (jobs=$JOBS) ..."
-for p in "${TARGET_PATHS[@]}"; do
-	vlog "  目标: $p"
+if [ "$DO_ALL" = 1 ]; then
+	while IFS= read -r f; do
+		base="$(basename "$f" .bpf.c)"
+		[ -f "$TOOLS_SRC/$base.c" ] && TOOLS+=("$base")
+	done < <(find "$TOOLS_SRC" -maxdepth 1 -name '*.bpf.c' | sort)
+	# 去重（--tool 和 --all 同时给时）
+	mapfile -t TOOLS < <(printf '%s\n' "${TOOLS[@]}" | sort -u)
+	[ "${#TOOLS[@]}" -gt 0 ] || die "没有在 $TOOLS_SRC 下发现任何工具"
+fi
+
+BUILT=()
+FAILED=()
+
+build_one() {
+	local tool="$1"
+	local src="$TOOLS_SRC/$tool.c"
+	local bpf_src="$TOOLS_SRC/$tool.bpf.c"
+	local work="$OUT_DIR_TMP/$tool"
+	local bpf_o="$work/$tool.bpf.o"
+	local skel="$work/$tool.skel.h"
+	local bin="$work/$tool"
+
+	[ -f "$src" ] || { log "[$tool] 跳过：找不到 $src"; FAILED+=("$tool:missing-src"); return 1; }
+	[ -f "$bpf_src" ] || { log "[$tool] 跳过：找不到 $bpf_src"; FAILED+=("$tool:missing-bpf-src"); return 1; }
+	mkdir -p "$work"
+
+	# 3.1 BPF 字节码
+	vlog "[$tool] clang -target bpf ..."
+	if ! "$CLANG" -target bpf -D"$BPF_ARCH_DEF" -O2 -g \
+			${VMLINUX_INC:+-I"$VMLINUX_INC"} \
+			-I"$TOOLS_SRC/$ARCH" -I"$TOOLS_SRC" -I"$INC_DIR" \
+			-c "$bpf_src" -o "$bpf_o" > "$work/bpf.log" 2>&1; then
+		log "[$tool] BPF 编译失败："
+		tail -15 "$work/bpf.log" >&2
+		FAILED+=("$tool:bpf-compile")
+		return 1
+	fi
+
+	# 3.2 skeleton
+	if ! "$BPFTOOL" gen skeleton "$bpf_o" > "$skel" 2> "$work/skel.log"; then
+		log "[$tool] gen skeleton 失败："
+		tail -15 "$work/skel.log" >&2
+		FAILED+=("$tool:skeleton")
+		return 1
+	fi
+
+	# 3.3 loader 源文件（Android.bp 里声明的 srcs，排除 bpf.c）
+	local -a srcs=()
+	local s
+	while IFS= read -r s; do
+		[ -z "$s" ] && continue
+		[ "$s" = "$tool.bpf.c" ] && continue
+		[ -f "$TOOLS_SRC/$s" ] && srcs+=("$TOOLS_SRC/$s")
+	done < <(bp_srcs_of "$tool")
+	[ "${#srcs[@]}" -gt 0 ] || srcs=("$src")
+	if ! printf '%s\n' "${srcs[@]}" | grep -qx "$src"; then
+		srcs=("$src" "${srcs[@]}")
+	fi
+	# bcc_binary_defaults 里默认带的公共 helper（几乎所有工具都依赖）
+	for h in trace_helpers.c btf_helpers.c syscall_helpers.c errno_helpers.c map_helpers.c; do
+		[ -f "$TOOLS_SRC/$h" ] || continue
+		printf '%s\n' "${srcs[@]}" | grep -qx "$TOOLS_SRC/$h" || srcs+=("$TOOLS_SRC/$h")
+	done
+	# elf 符号化：uprobe_helpers.c 自带真实实现；这棵树里另一个 elf_stub.c 是
+	# 返回 NULL 的桩，直接剔除。两者都没有时才用脚本自带的实现。
+	srcs=("${srcs[@]/$TOOLS_SRC\/elf_stub.c}")
+	if ! printf '%s\n' "${srcs[@]}" | grep -qx "$TOOLS_SRC/uprobe_helpers.c"; then
+		srcs+=("$SCRIPT_DIR/elf_helpers_impl.c")
+	fi
+
+	local -a extra_libs=()
+	[ -n "$LIBZSTD" ] && extra_libs+=("$LIBZSTD")
+
+	# 3.4 链接（静态 glibc，设备上无需任何 .so）
+	#     少数工具（如 mm_fault）是 C++，用 gcc 编会报 cxxabi.h/__cxa_demangle，
+	#     这时自动改用交叉 g++ 重试一次。
+	try_link() {
+		local cc="$1" out="$2" addlibs="${3:-}"
+		"$cc" -O2 -g -static -include limits.h \
+			-I"$work" -I"$TOOLS_SRC/$ARCH" -I"$TOOLS_SRC" -I"$TOOLS_SRC/android" \
+			-I"$TOOLS_SRC/unwinder" -I"$INC_DIR" \
+			"${srcs[@]}" "$LIBBPF_A" "$LIBELF" "$LIBZ" "${extra_libs[@]}" \
+			-lpthread -lrt -ldl -lm $addlibs \
+			-o "$out" > "$work/link.log" 2>&1
+	}
+
+	vlog "[$tool] link: ${srcs[*]}"
+	if ! try_link "$CROSS_GCC" "$bin"; then
+		if grep -q 'cxxabi\.h' "$work/link.log" && command -v "$CROSS_GXX" >/dev/null 2>&1; then
+			vlog "[$tool] 检测到 C++ 头依赖，改用 $CROSS_GXX 重试"
+			if ! try_link "$CROSS_GXX" "$bin"; then
+				log "[$tool] C++ 链接失败："
+				grep -E 'undefined reference|error:' "$work/link.log" | head -8 >&2
+				FAILED+=("$tool:link-cxx")
+				return 1
+			fi
+		elif grep -q '__cxa_demangle' "$work/link.log"; then
+			vlog "[$tool] 需要 libstdc++，追加 -lstdc++ 重试"
+			if ! try_link "$CROSS_GCC" "$bin" "-lstdc++"; then
+				log "[$tool] 需要 libstdc++ 仍失败："
+				grep -E 'undefined reference|error:' "$work/link.log" | head -8 >&2
+				FAILED+=("$tool:link-stdcxx")
+				return 1
+			fi
+		else
+			log "[$tool] 链接失败（常见原因：该工具依赖 Android.bp 里的额外 static_libs）："
+			grep -E 'undefined reference|error:' "$work/link.log" | head -8 >&2
+			FAILED+=("$tool:link")
+			return 1
+		fi
+	fi
+
+	if [ "$DO_STRIP" = 1 ] && command -v "$CROSS_STRIP" >/dev/null 2>&1; then
+		"$CROSS_STRIP" --strip-unneeded "$bin" || true
+	fi
+
+	BUILT+=("$bin")
+	log "[$tool] 完成: $bin ($(du -h "$bin" | cut -f1))"
+	return 0
+}
+
+log "开始编译 ${#TOOLS[@]} 个工具 (jobs=$JOBS, arch=$ARCH)"
+for t in "${TOOLS[@]}"; do
+	build_one "$t" || true
 done
 
-# soong 生成的 ABI 规则里用 shell 变量 $OUT_DIR（完整 make 流程会 export，
-# SOONG_ONLY 流程没人设），不设会让 header-abi-dumper 收到空 root dir 而失败。
-export OUT_DIR="${OUT_DIR:-out}"
-
-BUILD_LOG="$(mktemp)"
-# shellcheck disable=SC2086
-if ! "$NINJA" -f "$COMBINED_NINJA" -w dupbuild=warn -j "$JOBS" "${TARGET_PATHS[@]}" \
-		> "$BUILD_LOG" 2>&1; then
-	log "ninja 编译失败，完整输出："
-	cat "$BUILD_LOG" >&2
-	rm -f "$BUILD_LOG"
-	die "ninja 编译失败"
-fi
-[ "$VERBOSE" = 1 ] && cat "$BUILD_LOG" >&2
-rm -f "$BUILD_LOG"
-log "编译完成"
-
 # ---------------------------------------------------------------------------
-# 第6步：产物路径回显 + 可选收集到 --out 目录。
+# 第 4 步：结果汇总 + 可选收集
 # ---------------------------------------------------------------------------
 echo "---- 产物路径 ----"
-for p in "${TARGET_PATHS[@]}"; do
-	[ -f "$p" ] && echo "$TREE/$p"
+for p in "${BUILT[@]:-}"; do
+	[ -n "$p" ] && echo "$p"
 done
 
-if [ -n "$COLLECT_OUT_DIR" ]; then
-	mkdir -p "$COLLECT_OUT_DIR" || die "创建 --out 目录失败: $COLLECT_OUT_DIR"
-	copied=0
-	for p in "${TARGET_PATHS[@]}"; do
-		if [ -f "$p" ]; then
-			cp -f "$p" "$COLLECT_OUT_DIR/" && copied=$((copied + 1))
-		fi
-	done
-	log "已收集 $copied 个产物到: $COLLECT_OUT_DIR"
+if [ "${#FAILED[@]}" -gt 0 ]; then
+	echo "---- 失败 ----" >&2
+	for f in "${FAILED[@]}"; do echo "  $f" >&2; done
 fi
 
+if [ -n "$COLLECT_OUT_DIR" ] && [ "${#BUILT[@]}" -gt 0 ]; then
+	mkdir -p "$COLLECT_OUT_DIR" || die "创建 --out 目录失败: $COLLECT_OUT_DIR"
+	for p in "${BUILT[@]}"; do cp -f "$p" "$COLLECT_OUT_DIR/"; done
+	log "已收集 ${#BUILT[@]} 个产物到: $COLLECT_OUT_DIR"
+fi
+
+[ "${#BUILT[@]}" -gt 0 ] || die "没有任何产物编译成功"
+[ "${#FAILED[@]}" -eq 0 ] || { log "有 ${#FAILED[@]} 个工具失败"; exit 2; }
 log "全部完成"
