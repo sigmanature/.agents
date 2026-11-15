@@ -10,15 +10,6 @@
       "installedAt": "2026-03-11T11:08:13.644Z",
       "updatedAt": "2026-03-11T11:08:13.644Z"
     },
-    "find-skills": {
-      "source": "vercel-labs/skills",
-      "sourceType": "github",
-      "sourceUrl": "https://github.com/vercel-labs/skills.git",
-      "skillPath": "skills/find-skills/SKILL.md",
-      "skillFolderHash": "c2f31172b6f256272305a5e6e7228b258446899f",
-      "installedAt": "2026-03-11T11:08:19.451Z",
-      "updatedAt": "2026-03-11T11:08:19.451Z"
-    },
     "agent-browser": {
       "source": "vercel-labs/agent-browser",
       "sourceType": "github",
@@ -28,43 +19,6 @@
       "pluginName": "agent-browser",
       "installedAt": "2026-04-01T11:34:56.074Z",
       "updatedAt": "2026-04-01T11:34:56.074Z"
-    },
-    "manus": {
-      "source": "sanjay3290/ai-skills",
-      "sourceType": "github",
-      "sourceUrl": "https://github.com/sanjay3290/ai-skills.git",
-      "skillPath": "skills/manus/SKILL.md",
-      "skillFolderHash": "a08a3348cfe5b73aaccfd7668b0a8d0a5dd5ac27",
-      "pluginName": "ai-skills",
-      "installedAt": "2026-05-24T09:22:44.366Z",
-      "updatedAt": "2026-05-24T09:22:44.366Z"
-    },
-    "lark-doc": {
-      "source": "larksuite/cli",
-      "sourceType": "github",
-      "sourceUrl": "https://github.com/larksuite/cli.git",
-      "skillPath": "skills/lark-doc/SKILL.md",
-      "skillFolderHash": "309db0abb993bedf11c42adf792acbdae54d2bf7",
-      "installedAt": "2026-05-30T14:17:37.850Z",
-      "updatedAt": "2026-05-30T14:17:37.850Z"
-    },
-    "lark-shared": {
-      "source": "larksuite/cli",
-      "sourceType": "github",
-      "sourceUrl": "https://github.com/larksuite/cli.git",
-      "skillPath": "skills/lark-shared/SKILL.md",
-      "skillFolderHash": "ee067b6f692c0b12502d2d324496dbf964e0e62d",
-      "installedAt": "2026-05-30T14:25:43.712Z",
-      "updatedAt": "2026-05-30T14:25:43.712Z"
-    },
-    "markdown-to-docx": {
-      "source": "vace/markdown-docx",
-      "sourceType": "github",
-      "sourceUrl": "https://github.com/vace/markdown-docx.git",
-      "skillPath": "skills/markdown-to-docx/SKILL.md",
-      "skillFolderHash": "ff737d5f1533f1eaa44fdaf44ed3b43679398b22",
-      "installedAt": "2026-06-18T07:51:13.440Z",
-      "updatedAt": "2026-06-18T07:51:13.440Z"
     }
   },
   "dismissed": {
