@@ -1,0 +1,458 @@
+#!/usr/bin/env python3
+"""csq - cold-start run archive: compress+move run dirs to the HDD archive, then query them.
+
+Layout
+  $CS_ARCHIVE_ROOT/<family>/<run>/...      data, every file as <name>.zst (tree preserved)
+  $CS_ARCHIVE_ROOT/<family>/<run>/ARCHIVE.json
+  $CS_ARCHIVE_ROOT/INDEX.tsv               one row per archived run
+
+Subcommands
+  archive <run_dir> [--family F] [--level N] [--dry-run] [--keep-source]
+  list [--app PKG] [--cfg 4k|16k] [--family F] [--run G] [--json]
+  path  [selector]               absolute path of the (single) matched run
+  tree  [selector] [--depth N]   file tree of a run (shows .zst names)
+  cat   [selector] <relpath>     print one file (decompresses on the fly)
+  grep  [selector] <pattern>     ripgrep -z over archived files
+  pftrace [selector] [--round N] extract trace.pftrace to /tmp/opencode/coldstart-pftrace
+  sql   [selector] --round N -Q 'SQL'   Trace Processor query on a pftrace
+  reindex                        rebuild INDEX.tsv from disk
+
+selector = --run <glob> | --app <pkg> | --cfg 4k|16k | --family <glob>
+"""
+import argparse
+import fnmatch
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+ROOT = os.environ.get("CS_ARCHIVE_ROOT", "/mnt/hdd/.worklog/archive_runs")
+INDEX = os.path.join(ROOT, "INDEX.tsv")
+COLS = ["family", "run", "backend", "app_pkg", "cfg", "rounds", "files",
+        "size_orig", "size_zst", "ratio", "date", "device", "src", "archived_at"]
+LEVEL = "12"
+
+
+# ---------------------------------------------------------------- helpers
+def human(n):
+    n = float(n)
+    for unit in ("B", "K", "M", "G", "T"):
+        if n < 1024 or unit == "T":
+            return f"{n:.1f}{unit}"
+        n /= 1024
+
+
+def read_manifest(run_dir):
+    """Pull the interesting knobs out of run_manifest.json (expf convention)."""
+    out = {"backend": "", "app_pkg": "", "cfg": "", "rounds": "", "date": "", "device": ""}
+    p = os.path.join(run_dir, "run_manifest.json")
+    raw = None
+    if os.path.isfile(p):
+        raw = open(p).read()
+    elif os.path.isfile(p + ".zst"):
+        raw = subprocess.run(["zstd", "-dc", p + ".zst"], capture_output=True, text=True).stdout
+    if not raw:
+        return out
+    try:
+        m = json.loads(raw)
+    except Exception:
+        return out
+    c = m.get("config", {}) or {}
+    ctx = c.get("exp_ctx", {}) or {}
+    be = c.get("backend", {}) or {}
+    bcfg = be.get("config", {}) or {}
+    out["backend"] = be.get("name", "") or ""
+    out["app_pkg"] = bcfg.get("app_pkg", "") or ""
+    out["cfg"] = bcfg.get("group", "") or ""
+    out["rounds"] = str(c.get("rounds", "") or "")
+    out["device"] = ctx.get("serial", "") or ""
+    ts = m.get("start_host_ts")
+    if ts:
+        out["date"] = time.strftime("%Y-%m-%d", time.localtime(ts))
+    return out
+
+
+def walk_files(run_dir):
+    for dirpath, dirnames, filenames in os.walk(run_dir):
+        dirnames.sort()
+        for f in sorted(filenames):
+            full = os.path.join(dirpath, f)
+            if os.path.islink(full):
+                continue
+            yield full
+
+
+def compress_one(args):
+    src, dst, level = args
+    r = subprocess.run(["zstd", "-q", "-f", f"-{level}", "-T1", "-o", dst, src],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        return (src, dst, False, r.stderr.strip())
+    return (src, dst, True, os.path.getsize(dst))
+
+
+# ---------------------------------------------------------------- archive
+def cmd_archive(a):
+    run_dir = os.path.abspath(a.run_dir)
+    if not os.path.isdir(run_dir):
+        sys.exit(f"no such dir: {run_dir}")
+    run = os.path.basename(run_dir.rstrip("/"))
+    family = a.family or time.strftime("%Y%m%d") + "_misc"
+    dst_dir = os.path.join(ROOT, family, run)
+    if os.path.exists(dst_dir):
+        sys.exit(f"already archived: {dst_dir}")
+
+    files = [f for f in walk_files(run_dir) if not f.endswith(".zst")]
+    size_orig = sum(os.path.getsize(f) for f in files)
+    meta = read_manifest(run_dir)
+    print(f"archive {run}")
+    print(f"  -> {dst_dir}")
+    print(f"  {len(files)} files, {human(size_orig)}")
+    if a.dry_run:
+        return
+
+    os.makedirs(dst_dir, exist_ok=True)
+    # make the empty directory skeleton first so empty dirs survive the move
+    for dirpath, _dirnames, _filenames in os.walk(run_dir):
+        rel = os.path.relpath(dirpath, run_dir)
+        os.makedirs(os.path.join(dst_dir, rel), exist_ok=True)
+
+    failed, done, size_zst = [], 0, 0
+    workers = max(1, min(8, (os.cpu_count() or 4)))
+    jobs = [(f, os.path.join(dst_dir, os.path.relpath(f, run_dir)) + ".zst", a.level) for f in files]
+    with ThreadPoolExecutor(workers) as ex:
+        for src, dst, ok, info in ex.map(compress_one, jobs):
+            rel = os.path.relpath(src, run_dir)
+            if not ok:
+                failed.append((rel, info))
+                continue
+            try:
+                shutil.copystat(src, dst)
+            except OSError:
+                pass
+            os.unlink(src)
+            done += 1
+            size_zst += info
+            if done % 500 == 0:
+                print(f"  ... {done}/{len(files)}")
+
+    if failed:
+        print(f"  !! {len(failed)} files failed, source left in place:")
+        for rel, err in failed[:10]:
+            print(f"     {rel}: {err}")
+        sys.exit(1)
+
+    # non-regular entries worth keeping verbatim
+    for dirpath, _d, filenames in os.walk(run_dir):
+        for f in filenames:
+            full = os.path.join(dirpath, f)
+            if os.path.islink(full):
+                shutil.copy2(full, os.path.join(dst_dir, os.path.relpath(full, run_dir)), follow_symlinks=False)
+
+    rec = {
+        "run": run, "family": family, "src": run_dir,
+        "files": done, "size_orig": size_orig, "size_zst": size_zst,
+        "level": a.level, "archived_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "manifest": meta,
+    }
+    json.dump(rec, open(os.path.join(dst_dir, "ARCHIVE.json"), "w"), indent=1)
+
+    row = [family, run, meta["backend"], meta["app_pkg"], meta["cfg"], meta["rounds"],
+           str(done), str(size_orig), str(size_zst),
+           f"{size_orig / max(size_zst, 1):.1f}x", meta["date"], meta["device"],
+           run_dir, rec["archived_at"]]
+    new_index = not os.path.isfile(INDEX)
+    with open(INDEX, "a") as fh:
+        if new_index:
+            fh.write("\t".join(COLS) + "\n")
+        fh.write("\t".join(row) + "\n")
+
+    if not a.keep_source:
+        shutil.rmtree(run_dir)
+    print(f"  done: {done} files, {human(size_orig)} -> {human(size_zst)} "
+          f"({size_orig / max(size_zst, 1):.1f}x)")
+
+
+
+# ---------------------------------------------------------------- pftrace
+PFTRACE_DIR = os.environ.get("CS_PFTRACE_DIR", "/tmp/opencode/coldstart-pftrace")
+TP_SHELL = os.environ.get("CS_TP_SHELL",
+                          os.path.expanduser("~/.local/bin/trace_processor_shell"))
+
+
+def extract_pftrace(a):
+    rows = select(a)
+    if not rows:
+        sys.exit("no run matched")
+    hits = []
+    want = f"round_{a.round}" if a.round else None
+    for r in rows:
+        base = os.path.join(ROOT, r["family"], r["run"])
+        for dirpath, _d, filenames in os.walk(base):
+            if want and f"/{want}/" not in dirpath + "/":
+                continue
+            for f in filenames:
+                if f.startswith("trace.pftrace"):
+                    hits.append((r["run"], f, os.path.join(dirpath, f)))
+    if not hits:
+        sys.exit(f"no trace.pftrace found (round filter: {want})")
+    if len(hits) > 1 and a.round is None:
+        print("multiple traces; pass --round N. candidates:")
+        for run, f, p in hits[:20]:
+            print("  " + os.path.relpath(p, ROOT))
+        sys.exit(2)
+    os.makedirs(PFTRACE_DIR, exist_ok=True)
+    out = []
+    for run, f, src in hits:
+        rn = os.path.basename(os.path.dirname(os.path.dirname(
+            os.path.dirname(os.path.dirname(src)))))  # .../round_N/...
+        m = [x for x in src.split(os.sep) if x.startswith("round_")]
+        tag = f"{run}-{m[-1] if m else 'all'}"
+        dst = os.path.join(PFTRACE_DIR, tag + ".pftrace")
+        if not os.path.isfile(dst) or os.path.getmtime(dst) < os.path.getmtime(src):
+            cmd = ["zstd", "-dc", src]
+            with open(dst, "wb") as fh:
+                subprocess.run(cmd, stdout=fh, check=True)
+        out.append(dst)
+    return out
+
+
+def cmd_pftrace(a):
+    for p in extract_pftrace(a):
+        print(p)
+
+
+def cmd_sql(a):
+    if not os.path.isfile(TP_SHELL):
+        sys.exit(f"trace_processor_shell not found at {TP_SHELL}")
+    for p in extract_pftrace(a):
+        r = subprocess.run([TP_SHELL, "-Q", a.query, p])
+        if r.returncode:
+            sys.exit(r.returncode)
+
+
+# ---------------------------------------------------------------- reindex
+def cmd_reindex(a):
+    """Rebuild INDEX.tsv from what is actually on disk (safe, idempotent)."""
+    rows = []
+    for family in sorted(os.listdir(ROOT)):
+        fdir = os.path.join(ROOT, family)
+        if not os.path.isdir(fdir) or family.startswith("."):
+            continue
+        for run in sorted(os.listdir(fdir)):
+            rdir = os.path.join(fdir, run)
+            # only dirs written by `csq archive` carry ARCHIVE.json
+            if not os.path.isfile(os.path.join(rdir, "ARCHIVE.json")):
+                continue
+            n, zst = 0, 0
+            for dirpath, _d, filenames in os.walk(rdir):
+                for f in filenames:
+                    if f.endswith(".zst"):
+                        zst += os.path.getsize(os.path.join(dirpath, f))
+                    else:
+                        n += 1
+            meta = read_manifest(rdir)
+            rec = {}
+            ap = os.path.join(rdir, "ARCHIVE.json")
+            if os.path.isfile(ap):
+                try:
+                    rec = json.load(open(ap))
+                except Exception:
+                    rec = {}
+            rows.append([family, run, meta["backend"], meta["app_pkg"], meta["cfg"],
+                         meta["rounds"], str(rec.get("files", n + 1)), str(rec.get("size_orig", "")),
+                         str(zst), f"{rec.get('size_orig', zst) / max(zst, 1):.1f}x",
+                         meta["date"], meta["device"], rec.get("src", ""),
+                         rec.get("archived_at", "")])
+    tmp = INDEX + ".tmp"
+    with open(tmp, "w") as fh:
+        fh.write("\t".join(COLS) + "\n")
+        for r in rows:
+            fh.write("\t".join(r) + "\n")
+    os.replace(tmp, INDEX)
+    print(f"reindexed {len(rows)} run(s) -> {INDEX}")
+
+
+# ---------------------------------------------------------------- query
+def load_index():
+    if not os.path.isfile(INDEX):
+        sys.exit(f"no index at {INDEX}")
+    rows = []
+    with open(INDEX) as fh:
+        head = fh.readline().rstrip("\n").split("\t")
+        for line in fh:
+            if not line.strip():
+                continue
+            rows.append(dict(zip(head, line.rstrip("\n").split("\t"))))
+    return rows
+
+
+def select(a):
+    rows = load_index()
+    if getattr(a, "app", None):
+        rows = [r for r in rows if fnmatch.fnmatch(r["app_pkg"], f"*{a.app}*")]
+    if getattr(a, "cfg", None):
+        rows = [r for r in rows if r["cfg"] == a.cfg]
+    if getattr(a, "family", None):
+        rows = [r for r in rows if fnmatch.fnmatch(r["family"], f"*{a.family}*")]
+    if getattr(a, "run", None):
+        rows = [r for r in rows if fnmatch.fnmatch(r["run"], f"*{a.run}*")]
+    return rows
+
+
+def cmd_list(a):
+    rows = select(a)
+    if a.json:
+        print(json.dumps(rows, indent=1))
+        return
+    fmt = "{:<34} {:<22} {:<4} {:>4} {:>7} {:>9} {:>7}  {}"
+    print(fmt.format("run", "app", "cfg", "rnd", "files", "orig", "zst", "date"))
+    for r in rows:
+        print(fmt.format(r["run"][:34], r["app_pkg"][:22], r["cfg"], r["rounds"],
+                         r["files"], human(r["size_orig"]), human(r["size_zst"]), r["date"]))
+    print(f"\n{len(rows)} run(s) under {ROOT}")
+
+
+def one(a):
+    rows = select(a)
+    if len(rows) != 1:
+        sys.exit(f"match {len(rows)} runs, refine with --run/--app/--cfg")
+    return rows[0], os.path.join(ROOT, rows[0]["family"], rows[0]["run"])
+
+
+def cmd_path(a):
+    r, p = one(a)
+    print(p)
+
+
+def cmd_tree(a):
+    r, p = one(a)
+    base = p.rstrip("/").count("/")
+    for dirpath, dirnames, filenames in os.walk(p):
+        dirnames.sort()
+        depth = dirpath.count("/") - base
+        if a.depth and depth >= a.depth:
+            dirnames[:] = []
+        print("  " * depth + os.path.basename(dirpath) + "/")
+        if depth < (a.depth or 99):
+            for f in sorted(filenames)[:a.per_dir]:
+                print("  " * (depth + 1) + f)
+            if len(filenames) > a.per_dir:
+                print("  " * (depth + 1) + f"... (+{len(filenames) - a.per_dir} more)")
+
+
+def cmd_cat(a):
+    r, p = one(a)
+    f = os.path.join(p, a.relpath)
+    if f.endswith(".zst"):
+        pass
+    elif os.path.isfile(f + ".zst"):
+        f += ".zst"
+    elif not os.path.isfile(f):
+        sys.exit(f"not found: {f} (try `csq tree {r['run']}`)")
+    if f.endswith(".zst"):
+        os.execvp("zstd", ["zstd", "-dc", f])
+    os.execvp("cat", ["cat", f])
+
+
+def cmd_grep(a):
+    rows = select(a)
+    if not rows:
+        sys.exit("no run matched")
+    # run from ROOT so rg prints short archive-relative paths
+    roots = [os.path.join(r["family"], r["run"]) for r in rows]
+    if a.max_runs:
+        roots = roots[:a.max_runs]
+    cmd = ["rg", "-z", "--no-heading", "-n", "-j", "0"]
+    if a.files_only:
+        cmd.append("-l")
+    if a.count:
+        cmd.append("-c")
+    if a.ignore_case:
+        cmd.append("-i")
+    if a.context:
+        cmd += ["-C", str(a.context)]
+    if a.max_count:
+        cmd += ["-m", str(a.max_count)]
+    if a.type:  # keep only files whose path contains the type token
+        cmd += ["-g", f"*{a.type}*"]
+    cmd += ["-e", a.pattern] + roots
+    r = subprocess.run(cmd, cwd=ROOT)
+    sys.exit(r.returncode)
+
+
+# ---------------------------------------------------------------- main
+def main():
+    ap = argparse.ArgumentParser(prog="csq", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("archive")
+    p.add_argument("run_dir")
+    p.add_argument("--family", default=None)
+    p.add_argument("--level", default=LEVEL)
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--keep-source", action="store_true")
+    p.set_defaults(fn=cmd_archive)
+
+    def selector(sp):
+        sp.add_argument("--run", default=None)
+        sp.add_argument("--app", default=None)
+        sp.add_argument("--cfg", choices=["4k", "16k"], default=None)
+        sp.add_argument("--family", default=None)
+
+    p = sub.add_parser("list")
+    selector(p)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_list)
+
+    p = sub.add_parser("path")
+    selector(p)
+    p.set_defaults(fn=cmd_path)
+
+    p = sub.add_parser("tree")
+    selector(p)
+    p.add_argument("--depth", type=int, default=6)
+    p.add_argument("--per-dir", type=int, default=8)
+    p.set_defaults(fn=cmd_tree)
+
+    p = sub.add_parser("pftrace", help="extract trace.pftrace (binary perfetto) to a temp file")
+    selector(p)
+    p.add_argument("--round", type=int, default=0)
+    p.set_defaults(fn=cmd_pftrace)
+
+    p = sub.add_parser("sql", help="run SQL on an extracted trace.pftrace")
+    selector(p)
+    p.add_argument("--round", type=int, default=0)
+    p.add_argument("-Q", "--query", required=True)
+    p.set_defaults(fn=cmd_sql)
+
+    p = sub.add_parser("reindex")
+    p.set_defaults(fn=cmd_reindex)
+
+    p = sub.add_parser("cat")
+    selector(p)
+    p.add_argument("relpath")
+    p.set_defaults(fn=cmd_cat)
+
+    p = sub.add_parser("grep")
+    selector(p)
+    p.add_argument("pattern")
+    p.add_argument("--type", default=None, help="file type filter, e.g. smaps, pftrace, csv")
+    p.add_argument("-l", "--files-only", action="store_true")
+    p.add_argument("-c", "--count", action="store_true", help="only count matches per file")
+    p.add_argument("-i", "--ignore-case", action="store_true")
+    p.add_argument("-C", "--context", type=int, default=0)
+    p.add_argument("-m", "--max-count", type=int, default=0)
+    p.add_argument("--max-runs", type=int, default=0)
+    p.set_defaults(fn=cmd_grep)
+
+    a = ap.parse_args()
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()
