@@ -8,7 +8,7 @@ description: 技术评审文档（TR 评审、方案对比、核心技术点、�
 ## 适用与不适用
 
 - 适用：TR3/TR 评审、技术方案评估、多方案对比的“核心技术点”章节、立项评审、技术评估文档。
-- 不适用：对外交接文档（见 `handoff-doc-style`）、汇报 PPT 文案（见 `zh-slide-wording`）、代码注释（见 `comment-style`）。
+- 不适用：对外交接文档（见 `handoff-doc-style`）、汇报 PPT 文案（见 `zh-slide-wording`）、代码注释（见 `comment-style`）、Linux 内核邮件与 Cover Letter（见 `kernel-email-style`）。
 
 ## 核心原则
 
