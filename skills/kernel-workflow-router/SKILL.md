@@ -61,7 +61,6 @@ Go directly to the reporting skills when the user asks to:
 Primary downstream skills:
 
 - `handoff-doc-style`
-- `experiment-report-writer`
 
 ## Selection Notes
 
