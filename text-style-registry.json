@@ -14,5 +14,9 @@
   "code-comment": {
     "path": "~/.agents/skills/comment-style/SKILL.md",
     "description": "内核/代码注释：短、事实、自然"
+  },
+  "kernel-email": {
+    "path": "~/.agents/skills/kernel-email-style/SKILL.md",
+    "description": "内核邮件/Cover Letter：分点闭环、紧凑表格、纯 ASCII"
   }
 }

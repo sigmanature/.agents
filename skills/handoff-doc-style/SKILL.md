@@ -10,6 +10,7 @@ description: 交接文档与报告写作规范。写对外交接文档、复现�
 - 把脚本、实验、工具或项目交给别人使用/复现。
 - 写给别人看的数据报告、实验报告或总结文档。
 - 任何“不是写给自己看，而是要给另一个独立的人看懂”的文档。
+- 不适用：Linux 内核邮件与 Cover Letter（见 `kernel-email-style`）、代码注释（见 `comment-style`）、汇报 PPT 文案（见 `zh-slide-wording`）、内部技术评审文档（见 `technical-review`）。
 
 ## 核心原则
 
