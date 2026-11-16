@@ -1,0 +1,43 @@
+[2026-11-16T09:45:28] intent session=ses_test01 match=汇报
+[2026-11-16T09:45:51] review session=ses_test01 path=/tmp/opencode/report-gate-test/report.md round=1 pass=False
+[2026-11-16T09:47:36] intent-debug empty text parts=0 keys=[]
+[2026-11-16T01:48:25.607Z] intent(v2) session=ses_e1df56f9bffeyC562mjJo4FdPu match=汇报
+[2026-11-16T01:48:25.796Z] context(v2) injected session=ses_e1df56f9bffeyC562mjJo4FdPu
+[2026-11-16T01:48:28.206Z] context(v2) injected session=ses_e1df56f9bffeyC562mjJo4FdPu
+[2026-11-16T01:48:29.331Z] context(v2) injected session=ses_e1df56f9bffeyC562mjJo4FdPu
+[2026-11-16T01:48:53.276Z] intent(v2) session=ses_e1df508d9ffegwgbMDZh0VL7N4 match=汇报
+[2026-11-16T01:48:53.524Z] context(v2) injected session=ses_e1df508d9ffegwgbMDZh0VL7N4
+[2026-11-16T01:49:03.845Z] context(v2) injected session=ses_e1df508d9ffegwgbMDZh0VL7N4
+[2026-11-16T01:49:05.531Z] context(v2) injected session=ses_e1df508d9ffegwgbMDZh0VL7N4
+[2026-11-16T01:49:27.262Z] context(v2) injected session=ses_e1df508d9ffegwgbMDZh0VL7N4
+[2026-11-16T01:49:33.885Z] intent(v2) session=ses_e1df464ccffejb9PrzRDrQPaFT match=汇报
+[2026-11-16T01:49:34.056Z] context(v2) injected session=ses_e1df508d9ffegwgbMDZh0VL7N4
+[2026-11-16T01:49:34.086Z] context(v2) injected session=ses_e1df464ccffejb9PrzRDrQPaFT
+[2026-11-16T01:49:35.566Z] context(v2) injected session=ses_e1df464ccffejb9PrzRDrQPaFT
+[2026-11-16T01:50:47.799Z] context(v2) injected session=ses_e1df508d9ffegwgbMDZh0VL7N4
+[2026-11-16T01:51:04.963Z] context(v2) injected session=ses_e1df508d9ffegwgbMDZh0VL7N4
+[2026-11-16T01:51:06.597Z] context(v2) injected session=ses_e1df508d9ffegwgbMDZh0VL7N4
+[2026-11-16T01:51:10.302Z] context(v2) injected session=ses_e1df508d9ffegwgbMDZh0VL7N4
+[2026-11-16T01:51:10.333Z] context(v2) injected session=ses_e1df464ccffejb9PrzRDrQPaFT
+[2026-11-16T01:51:11.923Z] context(v2) injected session=ses_e1df464ccffejb9PrzRDrQPaFT
+[2026-11-16T01:51:42.988Z] context(v2) injected session=ses_e1df508d9ffegwgbMDZh0VL7N4
+[2026-11-16T01:51:52.797Z] context(v2) injected session=ses_e1df508d9ffegwgbMDZh0VL7N4
+[2026-11-16T01:51:56.340Z] context(v2) injected session=ses_e1df508d9ffegwgbMDZh0VL7N4
+[2026-11-16T01:51:58.866Z] context(v2) injected session=ses_e1df508d9ffegwgbMDZh0VL7N4
+[2026-11-16T01:52:00.915Z] context(v2) injected session=ses_e1df508d9ffegwgbMDZh0VL7N4
+[2026-11-16T01:52:05.097Z] context(v2) injected session=ses_e1df508d9ffegwgbMDZh0VL7N4
+[2026-11-16T01:52:05.127Z] context(v2) injected session=ses_e1df464ccffejb9PrzRDrQPaFT
+[2026-11-16T01:52:06.234Z] context(v2) injected session=ses_e1df464ccffejb9PrzRDrQPaFT
+[2026-11-16T01:52:06.370Z] context(v2) injected session=ses_e1df508d9ffegwgbMDZh0VL7N4
+[2026-11-16T01:52:16.785Z] context(v2) injected session=ses_e1df508d9ffegwgbMDZh0VL7N4
+[2026-11-16T01:52:19.498Z] context(v2) injected session=ses_e1df508d9ffegwgbMDZh0VL7N4
+[2026-11-16T01:52:43.699Z] intent(v2) session=ses_e1df1846fffexEQTeYxbdljBKn match=汇报
+[2026-11-16T01:52:43.947Z] context(v2) injected session=ses_e1df1846fffexEQTeYxbdljBKn
+[2026-11-16T01:52:46.490Z] context(v2) injected session=ses_e1df1846fffexEQTeYxbdljBKn
+[2026-11-16T09:52:59] review-check session=ses_e1df1846fffexEQTeYxbdljBKn path=/tmp/opencode/rg-e2e/report3.md tool=write active=True keys=['content', 'path']
+[2026-11-16T09:53:02] review session=ses_e1df1846fffexEQTeYxbdljBKn path=/tmp/opencode/rg-e2e/report3.md round=1 pass=False
+[2026-11-16T01:53:02.871Z] context(v2) injected session=ses_e1df1846fffexEQTeYxbdljBKn
+[2026-11-16T09:53:09] review-check session=ses_e1df1846fffexEQTeYxbdljBKn path=/tmp/opencode/rg-e2e/report3.md tool=write active=True keys=['content', 'path']
+[2026-11-16T09:53:10] review session=ses_e1df1846fffexEQTeYxbdljBKn path=/tmp/opencode/rg-e2e/report3.md round=2 pass=True
+[2026-11-16T01:53:11.129Z] context(v2) injected session=ses_e1df1846fffexEQTeYxbdljBKn
+[2026-11-16T01:53:14.802Z] context(v2) injected session=ses_e1df1846fffexEQTeYxbdljBKn
