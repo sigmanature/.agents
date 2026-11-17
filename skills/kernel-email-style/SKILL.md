@@ -1,6 +1,6 @@
 ---
 name: kernel-email-style
-description: Linux 内核邮件、RFC/PATCH 补丁集 Cover Letter、review 回复的写作与排版规范。写或修改发往 LKML / linux-mm / linux-block 的邮件时使用：强制分点闭环（问题-调研-结论）、紧凑表格（内嵌 delta、列宽受限、指标必须释义）、平实的地道英文，以及纯 ASCII 纯文本格式（禁 markdown 围栏、禁 ± 等 8-bit 字符）。
+description: Linux 内核邮件、RFC/PATCH 补丁集 Cover Letter、review 回复的写作与排版规范。写或修改发往 LKML / linux-mm / linux-block 的邮件时使用：强制分点闭环（问题-调研-结论）、紧凑表格（内嵌 delta、列宽受限、指标必须释义）、平实的地道英文，以及纯 ASCII 纯文本格式（禁 markdown 围栏、禁 ± 等 8-bit 字符）。也用于面向上游发送前的 rebase/bisectability 检查（每个 commit 单独编译）。
 ---
 
 # Linux 内核邮件写作规范
@@ -8,6 +8,7 @@ description: Linux 内核邮件、RFC/PATCH 补丁集 Cover Letter、review 回�
 ## 适用与不适用
 
 - 适用：RFC / PATCH 补丁集的 Cover Letter（0/N）、对 LKML 评审意见的技术回复、给 subsystem maintainer 的设计讨论邮件。
+- 适用：面向上游发送前的 rebase / 补丁拆分检查（每个 commit 单独编译，保证 bisectability）。
 - 不适用：代码注释（见 `comment-style`）、汇报 PPT 文案（见 `zh-slide-wording`）、对外交接文档（见 `handoff-doc-style`）、内部技术评审文档（见 `technical-review`）。
 
 ## 核心原则
@@ -81,6 +82,43 @@ description: Linux 内核邮件、RFC/PATCH 补丁集 Cover Letter、review 回�
 - [ ] 动词是否平实（testing，而不是 replaying）？
 - [ ] 是否完全没有 markdown 围栏、反引号、非 ASCII 字符？
 - [ ] 每个 patch 的 SoB / Co-developed-by 是否成对且完整？
+- [ ] 面向上游时，每个 commit 是否都能单独编译（PASS1..PASSN 全绿）？
+
+## 7. Rebase 与 bisectability（面向上游时强制）
+
+**触发条件**：这个 series 会 `git send-email` / 以 RFC 或 PATCH 发到 lore，而不是只在本地方便开发的分支。
+
+**硬性规则**：每一个 commit 必须能单独编译。即对 N 个 patch 的 series，下面 N 个前缀全部要过：
+
+```text
+base + patch1
+base + patch1 + patch2
+...
+base + patch1 + ... + patchN
+```
+
+只验证“整个 series 能编过”不够；bisect 会落在中间某个 commit 上。
+
+**做法**：
+
+1. 记录 base commit（`git rev-parse`）。
+2. 从 base 建临时分支，按顺序 `git am` / `git apply` 每个 patch。
+3. 每加一个 patch，编译受影响的对象（至少 `make mm/zsmalloc.o` 这类；能全量更好），记录 `PASS1..PASSN`。
+4. 任一前缀失败，修**引入问题的那一个 patch**，不要把修复挪到后面的 patch。
+5. `git format-patch` 重新生成后，再跑一遍前缀编译；不要用旧 patch 的编译结果。
+
+**冲突解决规则**：
+
+- rebase 时遇到的 API / 结构体 / 函数签名变化，适配必须放在**最早触及该行的 patch**里。
+- 如果后面的 patch 里出现一个 hunk，只是把前面 patch 的冲突解决改回去/修回来，把它折回前面的 patch。
+- 典型反例：`obj_allocated()` 从 3 参 bool 版本变成 2 参返回 handle；patch1 保留了 3 参调用，patch2 又改回 2 参。整个 series 能编过，但 patch1 单独编译失败，bisect 断在 patch1。
+
+**发送前检查**：
+
+- [ ] `git log --oneline base..HEAD` 的 commit 数等于 patch 数。
+- [ ] 每个 patch 在上一前缀上 `git apply --check` 通过。
+- [ ] `PASS1..PASSN` 全绿，记录在 series notes 里。
+- [ ] 没有“后面的 patch 只修前面 patch 的冲突”的 hunk。
 
 ## 示例
 
