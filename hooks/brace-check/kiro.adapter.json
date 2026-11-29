@@ -1,0 +1,6 @@
+{
+  "export": "BraceCheckPlugin",
+  "events": {
+    "postToolUse": { "handler": "file.edited", "mode": "side_effect" }
+  }
+}

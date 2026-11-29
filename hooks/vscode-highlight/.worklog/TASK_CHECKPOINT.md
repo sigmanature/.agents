@@ -18,6 +18,18 @@
 | 渲染器压力点：revealRange | 仅 reveal 起始行（弃用整段大范围） | extension.js `handleHighlight` | fix1 日志含 reveal 目标行 | extension.js | 代码已改，待激活验证 |
 | 标签页抖动：editor 复用 | 已显示文档直接复用，不重开 | extension.js `handleHighlight` | fix1 日志含 `reused editor` 分支 | extension.js | 代码已改，待激活验证 |
 
+## 2026-09-15 本次修复自检
+
+| 参数 | 值 | 域 | 自检 | 责任脚本 | 状态 |
+|---|---|---|---|---|---|
+| 扩展代码版本 | `0.0.1-fix5-comments-port-leases` | `extension.js` | `vscode-highlight.log` 的 `extension activating` 含该版本 | `extension.js` `activate()` | ok |
+| canonical 端口指针 | `36831`（当前运行值） | `~/.config/opencode/vscode-highlight.port` | `cat` 后对 `GET /health` 请求 | `extension.js` `writePort()` | ok |
+| 实例端口租约 | `vscode-highlight.port.3386199.mu2k399r.nqby0rvm` | `~/.config/opencode/` | `find` 租约文件并请求其端口的 `/health` | `extension.js` `writePort()` | ok |
+| 多窗口退出接管 | 双实例：先退出者只删自身租约，后退出者才删 canonical | 扩展生命周期 | 双实例冒烟测试：另一端口继续返回 200 | `extension.js` `deactivate()` | ok |
+| `fs.inotify.max_user_instances` | `128`（目标 `1024`，未生效） | 内核 sysctl | `sysctl fs.inotify.max_user_instances` | `/etc/sysctl.d/99-inotify.conf`（需管理员写入） | failed |
+| `fs.inotify.max_user_watches` | `2097152` | 内核 sysctl | `sysctl fs.inotify.max_user_watches` | `/etc/sysctl.d/99-inotify.conf` | ok |
+| 真实高亮与批注 | `ok: true`、`annotated: true` | 扩展 HTTP `/highlight` | `curl` 返回结果和扩展日志 | `extension.js` `handleHighlight()` | ok |
+
 ## 基线数据（禁用前，2026-08-12）
 
 - 当日崩溃 14 次，全部 `renderer`/`gpu` 进程，退出码 132（SIGILL）
@@ -40,7 +52,7 @@
 
 ## 已知问题（非崩溃源）
 
-- 多窗口端口竞争：每个 VSCode 窗口各起一个 HTTP server、共写同一 PORT_FILE，后激活窗口覆盖端口；opencode POST 可能落到已死窗口端口 → 8s 超时降级 `code --goto`。与崩溃无关，暂不修。
+- 多窗口端口竞争：已在 2026-09-15 修复为每个扩展实例独立租约，并由 OpenCode 探测活端口；不再把该项列为未修复问题。
 
 ## 崩溃根因分析（minidump 解析，2026-08-12 21:30）
 
