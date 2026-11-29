@@ -1,0 +1,7 @@
+{
+  "native": {
+    "userPromptSubmit": {
+      "command": "python3 /home/nzzhao/.agents/hooks/session-titler/kiro_hook.py"
+    }
+  }
+}
