@@ -1,22 +1,26 @@
 {
+  "tech-study": {
+    "path": "~/.agents/writing/scenes/tech-study.md",
+    "description": "源码研读/算法剖析：机制先行、结构体三步法、典范算例、图文绑定"
+  },
   "technical-review": {
-    "path": "~/.agents/skills/technical-review/SKILL.md",
+    "path": "~/.agents/writing/scenes/technical-review.md",
     "description": "技术评审/TR/方案对比：最小信息暴露、结论先行、精确值 vs 趋势值"
   },
   "handoff-doc": {
-    "path": "~/.agents/skills/handoff-doc-style/SKILL.md",
+    "path": "~/.agents/writing/scenes/handoff-doc.md",
     "description": "交接文档/报告：接收者视角、指标先解释、最小可复现命令"
   },
   "report-ppt": {
-    "path": "~/.agents/skills/zh-slide-wording/SKILL.md",
+    "path": "~/.agents/writing/scenes/report-ppt.md",
     "description": "汇报 PPT 中文文案：书面语、谓语完整、不口语"
   },
   "code-comment": {
-    "path": "~/.agents/skills/comment-style/SKILL.md",
+    "path": "~/.agents/writing/scenes/code-comment.md",
     "description": "内核/代码注释：短、事实、自然"
   },
   "kernel-email": {
-    "path": "~/.agents/skills/kernel-email-style/SKILL.md",
+    "path": "~/.agents/writing/scenes/kernel-email.md",
     "description": "内核邮件/Cover Letter：分点闭环、紧凑表格、纯 ASCII"
   }
 }

@@ -31,7 +31,7 @@ HOME = Path.home()
 AUTH_FILE = HOME / ".local/share/opencode/auth.json"
 STATE_FILE = HOME / ".cache/report-gate/state.json"
 LOG_FILE = Path(__file__).resolve().parent / "hook.log"
-SPEC_FILE = HOME / ".agents/skills/handoff-doc-style/SKILL.md"
+SPEC_FILE = HOME / ".agents/writing/scenes/handoff-doc.md"
 
 GEMINI_URL = "http://internal-gateway.invalid/gemini/v1beta/models/{model}:generateContent"
 MODEL = os.environ.get("REPORT_GATE_MODEL", "gemini-3.8-flash")
