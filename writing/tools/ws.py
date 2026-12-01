@@ -127,7 +127,7 @@ def cmd_check(path_str: str) -> int:
         if stripped.startswith("```"):
             in_code_block = not in_code_block
             continue
-        if in_code_block or stripped.startswith(">") or stripped.startswith("- ❌") or "反例" in stripped or "补丁腔" in stripped or "负面清单" in stripped or "打补丁" in stripped:
+        if in_code_block or target.name == "STANDARD.md" or stripped.startswith(">") or stripped.startswith("- ❌") or stripped.startswith("*“") or "反例" in stripped or "补丁腔" in stripped or "负面清单" in stripped or "打补丁" in stripped or "需规避" in stripped:
             continue
 
         for pat, desc in patch_patterns:
