@@ -15,6 +15,8 @@
   - 同一文件内容没变不重复审；每文件最多 3 轮。
   - 只审交付物 .md，排除 .worklog、skill/配置/文档源码等路径。
   - 任何异常都静默退出 0，不能因为审阅失败打断会话。
+  - 审阅开关：~/.config/report-gate/config.json 的 review_enabled，默认 false；
+    `report-gate-review on|off|status` 切换。关闭时 hook 直接返回，写作契约仍由插件注入。
 """
 from __future__ import annotations
 
@@ -29,6 +31,7 @@ from pathlib import Path
 
 HOME = Path.home()
 AUTH_FILE = HOME / ".local/share/opencode/auth.json"
+CONFIG_FILE = HOME / ".config/report-gate/config.json"
 STATE_FILE = HOME / ".cache/report-gate/state.json"
 LOG_FILE = Path(__file__).resolve().parent / "hook.log"
 SPEC_FILE = HOME / ".agents/writing/scenes/handoff-doc.md"
@@ -83,6 +86,15 @@ def read_request() -> dict:
     except Exception:
         return {}
     return value if isinstance(value, dict) else {}
+
+
+def review_enabled() -> bool:
+    """审阅开关：默认关。配置文件不存在或读不到时也按关处理。"""
+    try:
+        data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    return bool(data.get("review_enabled", False))
 
 
 def load_state() -> dict:
@@ -145,6 +157,8 @@ def cmd_review(req: dict) -> None:
     if not path or not path.endswith(".md"):
         return
     if EXCLUDE_PATH.search(path):
+        return
+    if not review_enabled():
         return
     session_id = (req.get("context") or {}).get("sessionID") or "unknown"
     state = load_state()
