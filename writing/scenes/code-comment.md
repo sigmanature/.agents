@@ -26,3 +26,12 @@
 删除毫无信息量的开头虚词，直接以事实起句：
 - ❌ 剔除："It is worth noting that...", "Note that...", "The reason is that...", "In order to..."
 - ✅ 直接起句："Since...", "To keep writeback alive, ...", "Mark the error as -EBUSY to..."
+
+---
+
+## C4. 英文注释不用冒号拼接分句
+
+- 冒号只用于引出列表、示例、kernel-doc 的 `@参数:` 或格式标签；不要用它把两个独立的陈述句接成一句。
+- 冒号后的分句会被读成前一句的补充说明，但它往往是独立的下一步动作或结论，容易让读者把因果归错。
+- ❌ “The multi-page slot may have been released.  @index is then a single-page slot: lock it and read its size again.”
+- ✅ “The multi-page slot may have been released.  @index is then a single-page slot.  Lock it and read its size again.”
