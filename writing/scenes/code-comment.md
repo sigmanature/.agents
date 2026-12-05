@@ -35,3 +35,12 @@
 - 冒号后的分句会被读成前一句的补充说明，但它往往是独立的下一步动作或结论，容易让读者把因果归错。
 - ❌ “The multi-page slot may have been released.  @index is then a single-page slot: lock it and read its size again.”
 - ✅ “The multi-page slot may have been released.  @index is then a single-page slot.  Lock it and read its size again.”
+
+---
+
+## C5. 严禁使用分号（;）拼接分句
+
+- 英文注释里严禁使用分号拼接两个独立陈述句或动宾分句。
+- 分号会把两个完整独立的动作（如提示性检查与后续处理）粘连为拖沓长句；直接用句号断开，独立陈述。
+- ❌ “Check the slot's multi-page flag without lock as a hint; callers will recheck while holding the head slot lock.”
+- ✅ “Check the slot's multi-page flag without lock as a hint. Callers will recheck while holding the head slot lock.”
