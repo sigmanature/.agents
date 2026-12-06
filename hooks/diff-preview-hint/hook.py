@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """diff-preview-hint hook: 模型准备直接输出文件改动(edit/write)时，非阻断地提醒它先触发 diff_preview。
 
-注册位置: ~/.opencode/hot-hooks.json → tool.execute.before（match edit/write/apply_patch 各一条）。
-hot-hook-shim 会把 stdout 里的 hint 按 callID 暂存，待该工具执行结束后追加到工具结果末尾，
+注册位置: ~/.config/opencode-v2/plugins-v2/diff-preview-hint（execute.before）。
+插件把 stdout 里的 hint 按 callID 暂存，待该工具执行结束后追加到工具结果末尾，
 模型下一轮输出前即可看到，因此这是"检测到模型要输出 diff → 提示模型触发预览"的自动触发点。
 
 协议:

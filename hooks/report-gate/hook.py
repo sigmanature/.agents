@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """report-gate review: 写完 .md 交付物后，调独立模型按 handoff-doc-style 审阅。
 
-注册点（~/.opencode/hot-hooks.json）:
+注册点（~/.config/opencode-v2/plugins-v2/report-gate-review）:
   tool.execute.after -> hook.py review   （match tool = write / edit）
 
 入口识别和上下文注入由 V2 插件负责：
