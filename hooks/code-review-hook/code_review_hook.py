@@ -12,7 +12,7 @@ default 包是 after 阶段的恒真兜底, 不参与 before 路由。
 gemini_client.py 是 comment/commit 两个 mutate 包共用的 Gemini 客户端。
 
 输入 stdin 一行 JSON: {"hook":"tool.execute.after","tool":"write|edit",
-  "input":{"args":{"filePath":...}},"context":{"sessionID":...}} (hot-hook-shim 格式);
+  "input":{"args":{"filePath":...}},"context":{"sessionID":...}} (由 plugins-v2/code-review 传入);
 输出 stdout 一行 JSON {"output":"..."}, 无输出则不注入。
 
 场景识别 = packs 目录 (识别器与规则正文一体化):
