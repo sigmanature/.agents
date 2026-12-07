@@ -12,16 +12,26 @@ install_hooks.py —— 安装 hook/plugin 目录到 ~/.agents/hooks/，并在�
   python3 install_hooks.py /path/to/hook_dir                          # 安装单个 hook
   python3 install_hooks.py /path/to/hook_dir --scope user --all-vendors
   python3 install_hooks.py /path/to/hook_dir --vendor opencode --vendor claude
+  python3 install_hooks.py /path/to/hook_dir --vendor kiro            # 注册到 kiro
   python3 install_hooks.py /path/to/hook_dir --scope project
   python3 install_hooks.py /path/to/hook_dir --uninstall
   python3 install_hooks.py --relink --all-vendors                     # 重建所有已有 hook 的 symlink
-  python3 install_hooks.py --relink --vendor opencode                 # 只重建 opencode 的
+  python3 install_hooks.py --relink --vendor kiro                     # 重建 kiro 注册表
+  python3 install_hooks.py --relink --vendor kiro --kiro-agent ~/.kiro/agents/foo.json
+
+kiro 说明：
+  opencode/claude/codex/roo 是 symlink 到 plugins/ 的 JS 插件模型；kiro 没有
+  plugins/ 目录，而是在 agent JSON 的 "hooks" 字段登记「事件 -> 命令」。因此
+  kiro 厂商会把 hook 的 kiro.adapter.json 合并进 ~/.agents/kiro_bridge/registry.json，
+  并在 agent JSON 里登记统一的 bridge 命令。bridge.mjs 负责把 opencode 的
+  index.ts（桥接条目）或原生命令（原生条目）适配到 kiro 的 stdin/stdout 协议。
 """
 
 from __future__ import annotations
 
 import argparse
 import glob
+import json
 import os
 import shutil
 import sys
@@ -46,7 +56,35 @@ VENDOR_PLUGIN_SUBDIR: dict[str, str] = {
     "opencode": ".config/opencode/plugins",
 }
 
-ALL_VENDORS = ("opencode", "claude", "codex", "roo")
+ALL_VENDORS = ("opencode", "claude", "codex", "roo", "kiro")
+
+# ── kiro 桥接 ──────────────────────────────────────────────────────────────
+#
+# kiro 的 hook 与 opencode 完全不同：它没有 plugins/ 目录，而是在 agent JSON
+# 的 "hooks" 字段里登记「事件 -> 命令数组」。命令是独立子进程，stdin 收事件
+# JSON，stdout/stderr 按事件返回结果。因此 kiro 不走 symlink，而是：
+#   1. 把 hook 的 kiro.adapter.json 合并进 ~/.agents/kiro_bridge/registry.json
+#   2. 在 agent JSON 的对应事件下登记一条统一的 bridge 命令
+# bridge.mjs 负责加载 index.ts（桥接条目）或直接跑命令（原生条目）。
+
+KIRO_BRIDGE_DIR = Path.home() / ".agents" / "kiro_bridge"
+KIRO_BRIDGE = KIRO_BRIDGE_DIR / "bridge.mjs"
+KIRO_REGISTRY = KIRO_BRIDGE_DIR / "registry.json"
+KIRO_BRIDGE_NODE_MODULES = KIRO_BRIDGE_DIR / "node_modules"
+KIRO_HOOKS_NODE_MODULES = Path.home() / ".agents" / "hooks" / "node_modules"
+KIRO_DEFAULT_AGENT = Path.home() / ".kiro" / "agents" / "full-access.json"
+KIRO_TIMEOUT_MS = 30000
+KIRO_BRIDGE_MARKER = "kiro_bridge/bridge.mjs"
+
+# kiro CLI agent JSON 实际只接受这些 hook 事件键（其余如 fileEdited 会在
+# validate 时报 "untagged enum Repr"）。unsupported 事件在注册时会被跳过。
+KIRO_SUPPORTED_EVENTS = {"stop", "userPromptSubmit", "agentSpawn", "postToolUse", "preToolUse"}
+
+# 不在 ~/.agents/hooks/ 下、但需要登记到 kiro 的 opencode 插件目录
+KIRO_EXTERNAL_HOOK_DIRS = [
+    Path.home() / ".config" / "opencode" / "plugins" / "pycache-clean",
+    Path.home() / ".config" / "opencode" / "plugins" / "feishu-notify",
+]
 
 # project 递归扫描时跳过的目录
 PRUNE_DIRS = {
@@ -91,6 +129,253 @@ def ensure_dir(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
 
 
+# ── kiro 桥接：注册表 / agent JSON ─────────────────────────────────────────
+
+def kiro_bridge_command(event: str) -> str:
+    """返回某 kiro 事件对应的统一 bridge 命令。"""
+    return f"node --no-warnings --experimental-transform-types {KIRO_BRIDGE} {event}"
+
+
+def ensure_kiro_bridge(dry_run: bool) -> None:
+    """确保 bridge.mjs、registry.json、node_modules 就绪。"""
+    if dry_run:
+        return
+    KIRO_BRIDGE_DIR.mkdir(parents=True, exist_ok=True)
+    if not KIRO_BRIDGE.exists():
+        print(f"[WARN] 未找到 bridge 脚本：{KIRO_BRIDGE}，kiro hook 将无法运行")
+    if not KIRO_REGISTRY.exists():
+        KIRO_REGISTRY.write_text(
+            json.dumps({"version": 1, "events": {}}, indent=2) + "\n", encoding="utf-8"
+        )
+    if not KIRO_BRIDGE_NODE_MODULES.exists() and KIRO_HOOKS_NODE_MODULES.is_dir():
+        try:
+            os.symlink(KIRO_HOOKS_NODE_MODULES, KIRO_BRIDGE_NODE_MODULES)
+        except OSError as exc:
+            print(f"[WARN] 无法创建 node_modules 软链：{exc}", file=sys.stderr)
+
+
+def load_kiro_registry() -> dict:
+    try:
+        data = json.loads(KIRO_REGISTRY.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("events"), dict):
+            return data
+    except Exception:
+        pass
+    return {"version": 1, "events": {}}
+
+
+def save_kiro_registry(registry: dict) -> None:
+    KIRO_BRIDGE_DIR.mkdir(parents=True, exist_ok=True)
+    registry["events"] = {
+        event: entries for event, entries in registry.get("events", {}).items() if entries
+    }
+    KIRO_REGISTRY.write_text(json.dumps(registry, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def read_kiro_adapter(hook_dir: Path) -> dict | None:
+    adapter_path = hook_dir / "kiro.adapter.json"
+    if not adapter_path.is_file():
+        return None
+    try:
+        data = json.loads(adapter_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception as exc:
+        print(f"[WARN] 读取 {adapter_path} 失败：{exc}", file=sys.stderr)
+        return None
+
+
+def kiro_entries_from_adapter(name: str, hook_dir: Path, adapter: dict) -> dict:
+    """把 kiro.adapter.json 转成 {event: [registry_entry, ...]}。"""
+    result: dict[str, list[dict]] = {}
+
+    events = adapter.get("events")
+    if isinstance(events, dict):
+        export = adapter.get("export")
+        for event, spec in events.items():
+            if not isinstance(spec, dict):
+                continue
+            if event not in KIRO_SUPPORTED_EVENTS:
+                print(f"  [kiro] 事件 {event} 不被 kiro CLI 支持，跳过", file=sys.stderr)
+                continue
+            result.setdefault(event, []).append(
+                {
+                    "name": name,
+                    "kind": "bridge",
+                    "dir": str(hook_dir.resolve()),
+                    "export": export,
+                    "handler": spec.get("handler"),
+                    "mode": spec.get("mode", "side_effect"),
+                }
+            )
+
+    native = adapter.get("native")
+    if isinstance(native, dict):
+        for event, spec in native.items():
+            if not isinstance(spec, dict) or not spec.get("command"):
+                continue
+            if event not in KIRO_SUPPORTED_EVENTS:
+                print(f"  [kiro] 事件 {event} 不被 kiro CLI 支持，跳过", file=sys.stderr)
+                continue
+            entry = {"name": name, "kind": "native", "command": spec["command"]}
+            if spec.get("timeout_ms"):
+                entry["timeout_ms"] = spec["timeout_ms"]
+            result.setdefault(event, []).append(entry)
+
+    return result
+
+
+def sync_kiro_agent(agent_file: Path, registry: dict, dry_run: bool) -> int:
+    """把注册表里的事件同步到 kiro agent JSON 的 hooks 字段。
+
+    保留 agent JSON 里已有的非 bridge 条目（如 save_conversation.py）。
+    """
+    active_events = set(registry.get("events", {}).keys())
+
+    data: dict = {}
+    if agent_file.is_file():
+        try:
+            data = json.loads(agent_file.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                data = {}
+        except Exception as exc:
+            print(f"[WARN] 读取 agent JSON 失败，跳过 kiro 同步：{exc}", file=sys.stderr)
+            return 0
+    else:
+        data = {"name": agent_file.stem, "hooks": {}}
+
+    hooks = data.setdefault("hooks", {})
+    if not isinstance(hooks, dict):
+        hooks = {}
+        data["hooks"] = hooks
+
+    changed = 0
+    for event in sorted(active_events):
+        entries = hooks.setdefault(event, [])
+        if not isinstance(entries, list):
+            entries = []
+            hooks[event] = entries
+        command = kiro_bridge_command(event)
+        if not any(isinstance(e, dict) and e.get("command") == command for e in entries):
+            entries.append({"command": command, "timeout_ms": KIRO_TIMEOUT_MS})
+            changed += 1
+
+    for event in list(hooks.keys()):
+        if event in active_events:
+            continue
+        kept = [
+            e for e in hooks[event]
+            if not (isinstance(e, dict) and KIRO_BRIDGE_MARKER in str(e.get("command", "")))
+        ]
+        if kept != hooks[event]:
+            changed += 1
+        if kept:
+            hooks[event] = kept
+        else:
+            del hooks[event]
+
+    if changed == 0:
+        return 0
+
+    if dry_run:
+        print(f"[DRY-RUN] 更新 {agent_file}（{changed} 处）")
+        return changed
+
+    agent_file.parent.mkdir(parents=True, exist_ok=True)
+    agent_file.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"[KIRO] 已同步 {agent_file}（{changed} 处）")
+    return changed
+
+
+def install_kiro_hook(name: str, hook_dir: Path, agent_file: Path, dry_run: bool) -> tuple[int, int]:
+    """登记单个 hook 的 kiro 事件。返回 (registered_events, skipped)。"""
+    adapter = read_kiro_adapter(hook_dir)
+    if adapter is None:
+        print(f"  [kiro] {name} 无 kiro.adapter.json，跳过")
+        return 0, 1
+
+    entries_by_event = kiro_entries_from_adapter(name, hook_dir, adapter)
+    if not entries_by_event:
+        print(f"  [kiro] {name} 的 kiro.adapter.json 未声明事件，跳过")
+        return 0, 1
+
+    if dry_run:
+        for event, entries in entries_by_event.items():
+            for entry in entries:
+                print(f"  [DRY-RUN][kiro] {event} <- {entry['kind']}:{name}")
+        return len(entries_by_event), 0
+
+    ensure_kiro_bridge(dry_run=False)
+    registry = load_kiro_registry()
+
+    for event, entries in registry.get("events", {}).items():
+        registry["events"][event] = [e for e in entries if e.get("name") != name]
+
+    for event, entries in entries_by_event.items():
+        registry["events"].setdefault(event, []).extend(entries)
+
+    save_kiro_registry(registry)
+    for event in entries_by_event:
+        print(f"  [kiro] 注册事件 {event} <- {name}")
+    sync_kiro_agent(agent_file, registry, dry_run=False)
+    return len(entries_by_event), 0
+
+
+def uninstall_kiro_hook(name: str, agent_file: Path, dry_run: bool) -> int:
+    """从注册表摘除某 hook，并同步 agent JSON。"""
+    if not KIRO_REGISTRY.is_file():
+        return 0
+    registry = load_kiro_registry()
+    removed = 0
+    for event, entries in registry.get("events", {}).items():
+        kept = [e for e in entries if e.get("name") != name]
+        removed += len(entries) - len(kept)
+        registry["events"][event] = kept
+
+    if removed == 0:
+        return 0
+
+    if dry_run:
+        print(f"[DRY-RUN][kiro] 摘除 {name}（{removed} 条）")
+        return removed
+
+    save_kiro_registry(registry)
+    print(f"[kiro] 已摘除 {name}（{removed} 条）")
+    sync_kiro_agent(agent_file, registry, dry_run=False)
+    return removed
+
+
+def rebuild_kiro_registry(agent_file: Path, dry_run: bool) -> int:
+    """扫描所有带 kiro.adapter.json 的 hook，重建注册表并同步 agent JSON。"""
+    hook_dirs: list[Path] = []
+    agent_root = Path.home() / ".agents" / "hooks"
+    if agent_root.is_dir():
+        hook_dirs.extend(sorted(d for d in agent_root.iterdir() if d.is_dir()))
+    hook_dirs.extend(d for d in KIRO_EXTERNAL_HOOK_DIRS if d.is_dir())
+
+    registry: dict = {"version": 1, "events": {}}
+    count = 0
+    for hook_dir in hook_dirs:
+        adapter = read_kiro_adapter(hook_dir)
+        if adapter is None:
+            continue
+        entries_by_event = kiro_entries_from_adapter(hook_dir.name, hook_dir, adapter)
+        for event, entries in entries_by_event.items():
+            registry["events"].setdefault(event, []).extend(entries)
+            count += len(entries)
+
+    if dry_run:
+        print(f"[DRY-RUN][kiro] 将重建注册表：{count} 条")
+        for event, entries in sorted(registry["events"].items()):
+            print(f"  {event}: " + ", ".join(e.get("name", "?") for e in entries))
+        return count
+
+    ensure_kiro_bridge(dry_run=False)
+    save_kiro_registry(registry)
+    print(f"[kiro] 已重建注册表：{count} 条")
+    sync_kiro_agent(agent_file, registry, dry_run=False)
+    return count
+
+
 # ── 安装逻辑 ───────────────────────────────────────────────────────────────
 
 def install_one(
@@ -101,6 +386,7 @@ def install_one(
     force: bool,
     dry_run: bool,
     max_depth: int,
+    kiro_agent: Path | None = None,
 ) -> tuple[int, int]:
     """
     安装单个 hook：
@@ -145,6 +431,9 @@ def install_one(
     linked, skipped = 0, 0
 
     for vendor in vendors:
+        # kiro 不走 plugins/ symlink，而是在函数末尾写 registry + agent JSON
+        if vendor == "kiro":
+            continue
         if scope == "user":
             plugin_dirs = [user_plugin_dir(vendor)]
         else:
@@ -170,6 +459,11 @@ def install_one(
                 linked += 1
             else:
                 skipped += 1
+
+    if "kiro" in vendors:
+        k = install_kiro_hook(name, target, kiro_agent or KIRO_DEFAULT_AGENT, dry_run)
+        linked += k[0]
+        skipped += k[1]
 
     return linked, skipped
 
@@ -238,8 +532,9 @@ def uninstall_one(
     scope: str,
     dry_run: bool,
     max_depth: int,
+    kiro_agent: Path | None = None,
 ) -> tuple[int, int]:
-    """卸载：删除 ~/.agents/hooks/<name> 及所有 symlink。"""
+    """卸载：删除 ~/.agents/hooks/<name> 及所有 symlink（含 kiro 注册）。"""
     agent_root = Path.home() / ".agents" / "hooks"
     hook_dir = agent_root / name
 
@@ -257,6 +552,8 @@ def uninstall_one(
         skipped += 1
 
     for vendor in vendors:
+        if vendor == "kiro":
+            continue
         if scope == "user":
             plugin_dirs = [user_plugin_dir(vendor)]
         else:
@@ -278,6 +575,9 @@ def uninstall_one(
                 print(f"[WARN] {link_path} 存在但不是 symlink，跳过")
                 skipped += 1
 
+    if "kiro" in vendors:
+        removed += uninstall_kiro_hook(name, kiro_agent or KIRO_DEFAULT_AGENT, dry_run)
+
     return removed, skipped
 
 
@@ -290,27 +590,28 @@ def relink_all(
     force: bool,
     dry_run: bool,
     max_depth: int,
+    kiro_agent: Path | None = None,
 ) -> tuple[int, int]:
     """扫描 ~/.agents/hooks/ 下所有已有 hook，重建各厂商 symlink。"""
     agent_root = Path.home() / ".agents" / "hooks"
-    if not agent_root.is_dir():
-        print("[WARN] ~/.agents/hooks/ 目录不存在")
-        return 0, 0
+    total_linked, total_skipped = 0, 0
 
-    hook_dirs = sorted(
-        [d for d in agent_root.iterdir() if d.is_dir() and has_hook_marker(d)],
-        key=lambda d: d.name,
-    )
+    hook_dirs = []
+    if agent_root.is_dir():
+        hook_dirs = sorted(
+            [d for d in agent_root.iterdir() if d.is_dir() and has_hook_marker(d)],
+            key=lambda d: d.name,
+        )
 
     if not hook_dirs:
         print("[INFO] 没有找到已安装的 hook")
-        return 0, 0
 
-    total_linked, total_skipped = 0, 0
     for d in hook_dirs:
         name = d.name
         print(f"\n[{name}]")
         for vendor in vendors:
+            if vendor == "kiro":
+                continue
             if scope == "user":
                 plugin_dirs = [user_plugin_dir(vendor)]
             else:
@@ -334,6 +635,9 @@ def relink_all(
                         total_linked += 1
                     else:
                         total_skipped += 1
+
+    if "kiro" in vendors:
+        total_linked += rebuild_kiro_registry(kiro_agent or KIRO_DEFAULT_AGENT, dry_run)
 
     return total_linked, total_skipped
 
@@ -380,8 +684,14 @@ def main(argv: list[str] | None = None) -> int:
         "--relink", action="store_true",
         help="重建 ~/.agents/hooks/ 下所有已有 hook 的厂商 symlink（无需指定 path）"
     )
+    parser.add_argument(
+        "--kiro-agent", default=None,
+        help="kiro agent JSON 路径（默认 ~/.kiro/agents/full-access.json）"
+    )
 
     args = parser.parse_args(argv)
+
+    kiro_agent = Path(args.kiro_agent).expanduser() if args.kiro_agent else None
 
     # 确定厂商列表
     vendors = list(args.vendor) if args.vendor else []
@@ -404,6 +714,7 @@ def main(argv: list[str] | None = None) -> int:
         linked, skipped = relink_all(
             vendors=vendors, scope=scope, force=args.force,
             dry_run=args.dry_run, max_depth=args.max_depth,
+            kiro_agent=kiro_agent,
         )
         print(f"\n[SUMMARY] linked={linked}, skipped={skipped}")
         return 0
@@ -416,6 +727,7 @@ def main(argv: list[str] | None = None) -> int:
         removed, skipped = uninstall_one(
             name, vendors=vendors, scope=scope,
             dry_run=args.dry_run, max_depth=args.max_depth,
+            kiro_agent=kiro_agent,
         )
         print(f"\n[SUMMARY] removed={removed}, skipped={skipped}")
         return 0 if removed > 0 else 1
@@ -442,6 +754,7 @@ def main(argv: list[str] | None = None) -> int:
                 src, vendors=vendors, scope=scope,
                 force=args.force, dry_run=args.dry_run,
                 max_depth=args.max_depth,
+                kiro_agent=kiro_agent,
             )
             total_linked += linked
             total_skipped += skipped
