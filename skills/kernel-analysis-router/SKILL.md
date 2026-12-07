@@ -23,4 +23,4 @@ Use this router after `kernel-workflow-router` when the task is analysis-first.
 ## Handoff Rules
 
 - If the task requires booting or controlling a VM before analysis can proceed, switch to `kernel-vm-router` first.
-- If the task ends in a report or handoff document, apply `handoff-doc-style` before final drafting and use `experiment-report-writer` when the output is leadership-facing or office-style.
+- If the task ends in a report or handoff document, apply `writing/scenes/handoff-doc.md` before final drafting.

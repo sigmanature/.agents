@@ -125,3 +125,29 @@ b4 am "${MSGID}"
 # Step 3: Apply
 # git am ./20260421_fmayle_*.mbx
 ```
+
+## Fallback: 按主题查系列各版本日期（lore 搜索被拦时）
+
+实测（2026-10）：lore 的搜索端点 `/all/?q=...` 用默认 curl UA 也返回 403，浏览器 UA 则进 Anubis 挑战页；按 msgid 的直链不受影响。
+需要"某系列 RFC/v1..vN 各自哪天发出"时，改用 patchwork REST API（免鉴权）：
+
+```bash
+~/.agents/skills/lore-kernel-retrieval/patchwork_series_dates.sh "large folios for writable"
+```
+
+注意 series 的 `version` 字段会把 "RFC v2" 和 "v2" 都记成 2，以脚本输出的 cover letter 主题为准。
+
+## 汇总某个系列的评审情况（cover letter diffstat + 每个补丁的 Reviewed-by）
+
+已知 cover letter 的 msgid（patchwork API 的 `cover_letter` 详情里有 `msgid` 字段）时：
+
+```bash
+~/.agents/skills/lore-kernel-retrieval/lore_series_summary.py 20261028154407.1601430-1-nzzhao.sigma@gmail.com
+# 输出：补丁数、cover letter 的 "N files changed, X insertions, Y deletions"、
+#       收到 Reviewed-by 的补丁数/总数、评审人
+```
+
+走 `/t.mbox.gz`，只统计 `Re:` 回复里行首的 Reviewed-by。更新述职/汇报材料里的"迭代到 vN、补丁数、改动规模、评审状态"时直接用它。
+
+实测（2026-10）：`/raw` 对 linux-f2fs-devel 的 msgid 返回 403，`/t.mbox.gz` 正常。
+`git.kernel.org`（cgit）同样挂了 Anubis：curl 拿到的页面里没有提交列表，headless Chrome 截图得到的是"哎呀糟糕了"拒绝页。需要 cgit 页面截图时，让用户自己截图并存成文件。

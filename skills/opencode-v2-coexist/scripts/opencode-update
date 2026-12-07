@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Update OpenCode v2 without disturbing v1 and without editing any launcher.
+#
+# Why not `opencode upgrade`? The official installer always writes
+# $HOME/.opencode/bin/opencode and its launcher carries no
+# OPENCODE_CONFIG_DIR / OPENCODE_DB, so it breaks the v1/v2 isolation.
+#
+# Install layout:
+#   ~/.opencode/bin/opencode2-v<version>.bin   real binaries, kept for rollback
+#   ~/.opencode/bin/opencode2.bin  -> newest   version-agnostic symlink
+#
+# After installing, the export-name patch (see opencode-patch-export) is
+# re-applied, because v2.1.x otherwise writes session-<random uuid>.md to /tmp.
+#
+# Usage:
+#   opencode-update                    # install the newest released v2
+#   opencode-update 2.1.0              # install a specific version
+#   opencode-update --restart          # also restart the background server
+#   opencode-update --no-export-patch  # skip the export filename patch
+set -euo pipefail
+
+BIN_DIR="${OPENCODE_V2_BIN_DIR:-/home/nzzhao/.opencode/bin}"
+LINK="$BIN_DIR/opencode2.bin"
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/opencode/update"
+PKG="@opencode/cli-linux-x64"
+
+restart=false
+patch_export=true
+version=""
+for arg in "$@"; do
+  case "$arg" in
+    --restart) restart=true ;;
+    --no-export-patch) patch_export=false ;;
+    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
+    -*) echo "unknown option: $arg" >&2; exit 2 ;;
+    *) version="$arg" ;;
+  esac
+done
+
+version="${version#v}"
+if [ -z "$version" ]; then
+  version="$(npm view @opencode/cli version 2>/dev/null)"
+  [ -n "$version" ] || { echo "cannot resolve latest @opencode/cli version" >&2; exit 1; }
+fi
+
+target="$BIN_DIR/opencode2-v$version.bin"
+if [ -x "$target" ]; then
+  echo "v$version is already installed ($target)"
+else
+  mkdir -p "$CACHE_DIR"
+  tmp="$(mktemp -d "$CACHE_DIR/tmp.XXXXXX")"
+  trap 'rm -rf "$tmp"' EXIT
+
+  echo "downloading $PKG@$version ..."
+  npm pack "$PKG@$version" --pack-destination "$tmp" >/dev/null
+  tar xzf "$tmp"/*.tgz -C "$tmp" package/bin/opencode
+  install -m 755 "$tmp/package/bin/opencode" "$target"
+
+  got="$("$target" --version 2>/dev/null | head -n1)"
+  case "$got" in
+    *"$version"*) ;;
+    *) echo "version check failed: expected $version, got '$got'" >&2; exit 1 ;;
+  esac
+  echo "installed $got -> $target"
+fi
+
+if [ "$patch_export" = true ]; then
+  patcher="$(dirname "$(readlink -f "$0")")/opencode-patch-export"
+  if [ -x "$patcher" ]; then
+    "$patcher" --bin "$target" || echo "warning: export filename patch failed; exports stay session-<uuid>.md" >&2
+  else
+    echo "warning: $patcher not found; exports stay session-<uuid>.md" >&2
+  fi
+fi
+
+# Atomic switch: ln -sfn replaces the symlink in one rename.
+ln -sfn "$(basename "$target")" "$LINK"
+echo "launcher symlink: $LINK -> $(readlink "$LINK")"
+
+if [ "$restart" = true ]; then
+  echo "restarting background server ..."
+  opencode service restart || echo "warning: service restart failed" >&2
+else
+  echo "note: already-running processes keep the old binary; later run 'opencode service restart'"
+fi
