@@ -1,0 +1,7 @@
+{
+  "native": {
+    "agentSpawn": {
+      "command": "python3 /home/nzzhao/.agents/hooks/agreement-reminder/kiro_hook.py"
+    }
+  }
+}

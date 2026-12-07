@@ -11,6 +11,7 @@ This skill is a **router + toolkit**:
 - **Long-running wrapper caveats** (`setsid`, closed stdin for nested adb calls, wrapper-safe log clearing): see `references/adb_execution_reference.md`.
 - **Monkey automation + log collection** (repeatable run, timestamped folder): use `scripts/run_monkey_and_collect_logs.sh`.
 - **Package name discovery** (list/search/current foreground app): use `scripts/adb_pkg.sh`.
+- **Host-side permission problems** (`no permissions`, empty `fastboot devices`, udev rules): run `scripts/check_host_android_udev.sh` and read `references/host_udev_adb_fastboot_rules.md`.
 
 ## Core rule (do not violate)
 Do **not** blindly wrap everything in `adb shell`. Pick the correct layer:
@@ -285,6 +286,24 @@ State these checkpoints explicitly:
 - if `dumpsys activity` / `display` hang or watchdog appears in logcat, pivot immediately to `system_server` + `dropbox` + `dmesg` and look for `FileDescriptor.sync` / `PackageInstallerService.writeSessions` / F2FS writeback stalls
 - only pursue binary corruption after pulling the display ELF files and checking for full-page zero-fill or other obvious artifact damage
 
+### O) User asks why adb/fastboot cannot open the device on the host (udev / permissions)
+
+Run the read-only checker first:
+
+```bash
+chmod +x scripts/check_host_android_udev.sh
+./scripts/check_host_android_udev.sh --verbose
+```
+
+State these rules explicitly:
+- `lsusb` seeing the device does not mean the node is usable; check `/dev/bus/usb/BBB/DDD` mode and owner
+- udev does not support trailing `# ...` comments; an inline comment invalidates the whole rule (`Invalid key/value pair` in the journal)
+- a same-named file in `/etc/udev/rules.d/` shadows `/usr/lib/udev/rules.d/`; a broken local `51-android.rules` can disable the distro's working one
+- a vendor-level rule (`ATTR{idVendor}=="18d1"`) covers all Pixel adb/fastboot product IDs; per-product lines are optional
+- after any edit: `sudo udevadm control --reload` + `sudo udevadm trigger --subsystem-match=usb --action=change`, then replug
+
+Details and repair commands: `references/host_udev_adb_fastboot_rules.md`.
+
 ## Included resources
 - `scripts/run_monkey_and_collect_logs.sh`
 - `scripts/stop_monkey_now.sh`
@@ -323,3 +342,5 @@ State these checkpoints explicitly:
 - `references/tracefs_root_diagnostics.md` (when `su` exists but `adb shell su -c id` still fails)
 - `references/tracefs_syscall_scope.md` (current tracefs event set, why `futex` appears, and what is not filtered today)
 - `references/oat_compile_window_coldstart.md` (fixed `delete-dexopt -> compile -> cold-start during compile` workflow with watcher-first evidence)
+- `references/host_udev_adb_fastboot_rules.md` (host-side udev rules for adb/fastboot: inline-comment trap, /etc shadowing, repair commands)
+- `scripts/check_host_android_udev.sh` (read-only host checker: rule validity, shadowing, device-node permissions, plugdev)

@@ -1,3 +1,7 @@
 **/assets/
 *.pyc
 __pycache__/
+
+# 运行时日志 / 实验工作目录
+hooks/hook-layer.log
+**/.worklog/

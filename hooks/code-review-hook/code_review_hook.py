@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
-"""code-review-hook: opencode tool.execute.after 钩子脚本。
+"""code-review-hook: 审核与润色钩子的统一入口。
 
-opencode 里任何 write/edit 工具执行完成后, 由 hot-hook-shim 调用本脚本, 调用
-Internal deepseek-v4-flash 对刚写入的代码做审核: 摘要注入该次工具输出 (模型可见),
-完整意见存 reviews/ 目录。
+所有能力都是 packs/<name>/ 场景包, 本文件按 stage × tool × selector 路由:
+  before 阶段: action=mutate 的包调用包内 handler.py, 返回 {"args": ...} 改参数。
+  after  阶段: action=review 的包参与规则聚合, 返回 {"output": ...} 注入审核意见。
+
+pack.yaml 字段: name/order/enabled, stage(before|after), tools(逗号分隔),
+action(review|mutate), rules(规则文件名), timeout(秒), detect 声明式识别器
+(content_regex/path_glob/command_regex, require any|all); detect.py 优先于声明式。
+default 包是 after 阶段的恒真兜底, 不参与 before 路由。
+gemini_client.py 是 comment/commit 两个 mutate 包共用的 Gemini 客户端。
 
 输入 stdin 一行 JSON: {"hook":"tool.execute.after","tool":"write|edit",
-  "input":{"args":{"filePath":...}},"context":{"sessionID":...}} (hot-hook-shim 格式);
+  "input":{"args":{"filePath":...}},"context":{"sessionID":...}} (由 plugins-v2/code-review 传入);
 输出 stdout 一行 JSON {"output":"..."}, 无输出则不注入。
 
 场景识别 = packs 目录 (识别器与规则正文一体化):
@@ -58,7 +64,12 @@ DEFAULT_CONFIG = {
     "summary_chars": 1400,
     "dedupe_minutes": 300,
     "max_tokens": 1600,
-    "commit_review_enabled": True,
+    "units": {
+        "comment-polish": {"enabled": True, "disabled_tools": ["edit"]},
+        "commit-polish": {"enabled": True},
+        "review-code": {"enabled": False},
+        "review-commit": {"enabled": False},
+    },
     "disabled_packs": [],
     "skip_suffixes": [
         ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp",
@@ -96,6 +107,11 @@ def get_skip_suffixes(cfg: dict) -> set[str]:
 def is_skippable(path: Path, cfg: dict) -> bool:
     """跳过: 后缀在 skip_suffixes 中, 或文件名以 "." 开头。"""
     return path.suffix.lower() in get_skip_suffixes(cfg) or path.name.startswith(".")
+
+
+def arg_path(args: dict) -> str:
+    """opencode v1 用 filePath, 新工具用 path/file; 统一取第一个非空值。"""
+    return str(args.get("filePath") or args.get("path") or args.get("file") or "")
 
 
 def get_api_key() -> str:
@@ -157,14 +173,24 @@ def load_pack_yaml(yaml_path: Path) -> dict:
         return {}
 
 
-def iter_packs() -> list[dict]:
-    """扫描 packs/*/, 返回包 dict 列表 [{name, order, dir, rule_text, detect, has_detect_py}]。"""
+def iter_packs(stage: str | None = None) -> list[dict]:
+    """扫描 packs/*/, 返回包列表; stage 非空时只返回该阶段的包。
+
+    包 dict: {name, stage, order, tools, action, timeout, dir, rule_text,
+    detect, has_detect_py}。
+    """
     packs: list[dict] = []
     for pack_dir in sorted(PACKS_DIR.glob("*/")):
         meta = load_pack_yaml(pack_dir / "pack.yaml")
-        rule_path = pack_dir / "rules.md"
-        if not meta or not rule_path.is_file():
-            log(f"pack skip: {pack_dir.name} (pack.yaml/rules.md 缺失)")
+        if not meta:
+            log(f"pack skip: {pack_dir.name} (pack.yaml 缺失)")
+            continue
+        pack_stage = str(meta.get("stage") or "after")
+        if stage is not None and pack_stage != stage:
+            continue
+        rule_path = pack_dir / str(meta.get("rules") or "rules.md")
+        if not rule_path.is_file():
+            log(f"pack skip: {pack_dir.name} (规则文件缺失: {rule_path.name})")
             continue
         if meta.get("enabled") is False:
             log(f"pack disabled: {pack_dir.name}")
@@ -172,15 +198,20 @@ def iter_packs() -> list[dict]:
         try:
             rule_text = rule_path.read_text(encoding="utf-8", errors="replace")
         except OSError as exc:
-            log(f"pack skip: {pack_dir.name} (rules.md 读取失败: {exc})")
+            log(f"pack skip: {pack_dir.name} (规则读取失败: {exc})")
             continue
         try:
             order = int(meta.get("order") or 10)
+            timeout = int(meta.get("timeout") or 0)
         except (TypeError, ValueError):
-            order = 10
+            order, timeout = 10, 0
         packs.append({
             "name": str(meta.get("name") or pack_dir.name),
+            "stage": pack_stage,
             "order": order,
+            "tools": _as_list(meta.get("tools")),
+            "action": str(meta.get("action") or "review"),
+            "timeout": timeout,
             "dir": pack_dir,
             "rule_text": rule_text,
             "detect": meta.get("detect") or {},
@@ -201,9 +232,9 @@ def load_detect_py(pack_dir: Path, pack_name: str):
 
 
 def _as_list(val) -> list[str]:
-    """detect 子句字段统一成列表 (容忍单字符串写法)。"""
+    """detect/tools 字段统一成列表 (容忍单字符串和逗号分隔写法)。"""
     if isinstance(val, str):
-        return [val]
+        return [s.strip() for s in val.split(",") if s.strip()]
     return list(val) if isinstance(val, list) else []
 
 
@@ -212,8 +243,9 @@ def _path_glob_any(path_abs: str, rel: str, patterns: list[str]) -> bool:
     return any(fnmatch.fnmatch(c, p) for p in patterns for c in (path_abs, rel, "/" + rel))
 
 
-def eval_declarative(detect: dict, path_abs: str, rel: str, content: str) -> bool:
-    """声明式识别: content_regex/path_glob 按 require (any|all) 组合。"""
+def eval_declarative(detect: dict, path_abs: str, rel: str, content: str,
+                     command: str = "") -> bool:
+    """声明式识别: content_regex/path_glob/command_regex 按 require 组合。"""
     if not detect:
         return False
     groups: list[bool] = []
@@ -223,12 +255,16 @@ def eval_declarative(detect: dict, path_abs: str, rel: str, content: str) -> boo
     path_pats = _as_list(detect.get("path_glob"))
     if path_pats:
         groups.append(_path_glob_any(path_abs, rel, path_pats))
+    command_pats = _as_list(detect.get("command_regex"))
+    if command_pats:
+        groups.append(any(re.search(p, command) for p in command_pats))
     if not groups:
         return False
     return all(groups) if str(detect.get("require") or "any") == "all" else any(groups)
 
 
-def evaluate_detect(pack: dict, path_abs: str, rel: str, content: str) -> bool:
+def evaluate_detect(pack: dict, path_abs: str, rel: str, content: str,
+                    command: str = "") -> bool:
     """包识别入口: detect.py 钩子优先, 出错回退声明式并记日志。"""
     if pack.get("has_detect_py"):
         try:
@@ -238,7 +274,7 @@ def evaluate_detect(pack: dict, path_abs: str, rel: str, content: str) -> bool:
             return bool(fn(path_abs, rel, content))
         except Exception as exc:
             log(f"pack {pack['name']}: detect.py 加载/执行失败, 回退声明式: {exc}")
-    return eval_declarative(pack["detect"], path_abs, rel, content)
+    return eval_declarative(pack["detect"], path_abs, rel, content, command)
 
 
 def compute_rel_path(file_path: Path, directory: str | None) -> str:
@@ -252,12 +288,64 @@ def compute_rel_path(file_path: Path, directory: str | None) -> str:
 def select_packs(file_path: Path, rel: str, content: str,
                  packs: list[dict] | None = None) -> tuple[list[dict], dict | None]:
     """返回 (按 order 排序的命中包列表, default 包或 None); default 不参与命中。"""
-    all_packs = packs if packs is not None else iter_packs()
+    all_packs = packs if packs is not None else iter_packs("after")
     default_pack = next((p for p in all_packs if p["name"] == "default"), None)
     hits = [p for p in all_packs if p["name"] != "default"
             and evaluate_detect(p, file_path.as_posix(), rel, content)]
     hits.sort(key=lambda p: (p["order"], p["name"]))
     return hits, default_pack
+
+
+def unit_on(cfg: dict, name: str, tool: str = "") -> bool:
+    """config.json 的 units 开关: enabled=false 或 tool 在 disabled_tools 中即关闭。"""
+    unit = (cfg.get("units") or {}).get(name)
+    if not isinstance(unit, dict):
+        return True
+    if unit.get("enabled") is False:
+        return False
+    return not (tool and tool in _as_list(unit.get("disabled_tools") or []))
+
+
+def pack_enabled(cfg: dict, name: str, tool: str = "") -> bool:
+    """单元开关 + 旧的 disabled_packs 黑名单。"""
+    return unit_on(cfg, name, tool) and name not in set(cfg.get("disabled_packs") or [])
+
+
+def select_before_packs(tool: str, args: dict, cfg: dict) -> list[dict]:
+    """before 阶段选包: tool 命中 + 单元启用 + action=mutate + detect 命中。"""
+    file_arg = arg_path(args)
+    if tool in ("write", "edit") and not file_arg:
+        log(f"{tool}: no path in args keys={sorted(args)}")
+    path = Path(file_arg).expanduser() if file_arg else None
+    rel = compute_rel_path(path, None) if path else ""
+    content = str(args.get("content") or args.get("newString") or "")
+    command = str(args.get("command") or "")
+    hits = []
+    for pack in iter_packs("before"):
+        if pack["action"] != "mutate":
+            continue
+        if pack["tools"] and tool not in pack["tools"]:
+            continue
+        if not pack_enabled(cfg, pack["name"], tool):
+            continue
+        if evaluate_detect(pack, path.as_posix() if path else "", rel, content, command):
+            hits.append(pack)
+    hits.sort(key=lambda p: (p["order"], p["name"]))
+    return hits
+
+
+def load_handler(pack: dict):
+    """importlib 从包目录加载 handler.py, 返回模块对象。"""
+    handler_path = pack["dir"] / "handler.py"
+    if not handler_path.is_file():
+        return None
+    module_name = "crh_" + re.sub(r"[^A-Za-z0-9_]", "_", pack["name"])
+    spec = importlib.util.spec_from_file_location(module_name, str(handler_path))
+    if spec is None or spec.loader is None:
+        raise RuntimeError("cannot create module spec for handler.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 # ------------------------------------------------------------- db 会话上下文
@@ -402,8 +490,39 @@ def build_commit_prompt(message: str, stat_text: str,
     )
 
 
+def handle_before(req: dict, cfg: dict) -> int:
+    """before 阶段: 顺序运行 action=mutate 的包, 合并它们对 args 的改写。"""
+    tool = str(req.get("tool") or "")
+    args = req.get("input") or {}
+    if not isinstance(args, dict):
+        args = {}
+    ctx = req.get("context") or {}
+    merged: dict = {}
+    for pack in select_before_packs(tool, args, cfg):
+        try:
+            handler = load_handler(pack)
+            fn = getattr(handler, "mutate", None) if handler else None
+            if fn is None:
+                log(f"pack {pack['name']}: handler.py 未定义 mutate(args, pack, ctx)")
+                continue
+            changed = fn(args, pack, {
+                "tool": tool,
+                "call_id": str(ctx.get("callID") or ""),
+                "session_id": str(ctx.get("sessionID") or ""),
+                "cfg": cfg,
+            })
+        except Exception as exc:
+            log(f"pack {pack['name']}: mutate 失败, 跳过: {exc!r}")
+            continue
+        if isinstance(changed, dict) and changed:
+            args.update(changed)
+            merged.update(changed)
+    print(json.dumps({"args": merged}, ensure_ascii=False))
+    return 0
+
+
 def handle_bash_commit(req: dict, cfg: dict) -> int:
-    if not cfg.get("commit_review_enabled", True):
+    if not pack_enabled(cfg, "review-commit", "bash"):
         return 0
     args = (req.get("input") or {}).get("args") or {}
     cmd = str(args.get("command") or "")
@@ -433,7 +552,7 @@ def handle_bash_commit(req: dict, cfg: dict) -> int:
         log(f"skip duplicate commit {after[:12]}")
         return 0
 
-    packs = iter_packs()
+    packs = iter_packs("after")
     disabled = set(cfg.get("disabled_packs") or [])
     commit_pack = next((p for p in packs if p["name"] == "commitmsg"), None)
     if commit_pack is None or commit_pack["name"] in disabled:
@@ -491,13 +610,19 @@ def main() -> int:
     if not cfg["enabled"] or os.getenv("CODE_REVIEW_DISABLE") == "1":
         return 0
 
+    hook = str(req.get("hook") or "")
+    if hook == "tool.execute.before":
+        return handle_before(req, cfg)
+
     tool = req.get("tool") or ""
     if tool == "bash":
         return handle_bash_commit(req, cfg)
     if tool not in ("write", "edit"):
         return 0
+    if not pack_enabled(cfg, "review-code", tool):
+        return 0
     args = (req.get("input") or {}).get("args") or {}
-    file_path = str(args.get("filePath") or "")
+    file_path = arg_path(args)
     if not file_path:
         log(f"skip: no filePath in {tool} args")
         return 0

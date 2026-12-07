@@ -7,7 +7,7 @@ description: 跑长测实验、建实验目录、管理实验参数与结果、�
 
 > **DEPRECATED（2026-09-19）**：本技能基于的 `~/.worklog/run_cursor.json`
 > 单条目+queue 兼容已废弃。exp_framework 迁移到 **v2 队列语义**（runs[] +
-> 调度器 + expf CLI，见 `skills-repos/exp_framework/docs/queue_protocol.md`）。
+> 调度器 + expf CLI，见 `tools/expf/docs/queue_protocol.md`）。
 > 队列/调度相关操作请改用 `python3 -m exp_framework.cli` / scheduler；
 > 本技能保留供历史长测目录与 tmux 流程使用，不再作为队列权威。
 
