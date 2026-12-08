@@ -16,14 +16,18 @@ const RULE = `## 禁止用 sleep 轮询等待日志
 
 注意：拦截只针对 bash 命令中的 sleep 命令；在 edit / write / 聊天文本里提到 sleep 是正常内容，不会被拦截。`
 
-const SLEEP_RE = /\bsleep\d*\b/
+// Only a sleep invocation counts. Matching at command position (start, after a
+// separator, after do/then/else) keeps file names such as "no-sleep/index.ts"
+// and quoted prose from tripping the guard.
+const SLEEP_AT_COMMAND = /(?:^|[;&|()\n{}]|\b(?:do|then|else|elif)\b)\s*sleep\d*(?=[\s;&|)`}\n]|$)/
+const SLEEP_AFTER_TIMEOUT = /\btimeout\s+\S+\s+sleep\d*(?=[\s;&|)`}\n]|$)/
 
 function isSleepCommand(cmd: string): boolean {
   const stripped = cmd
     .replace(/"[^"]*"/g, '""')
     .replace(/'[^']*'/g, "''")
     .replace(/`[^`]*`/g, "``")
-  return SLEEP_RE.test(stripped)
+  return SLEEP_AT_COMMAND.test(stripped) || SLEEP_AFTER_TIMEOUT.test(stripped)
 }
 
 export default {
