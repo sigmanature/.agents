@@ -7,6 +7,7 @@ Subcommands:
   ws add ...                    Append a newly discovered anti-pattern -> human wording pair to EXAMPLES.tsv
   ws examples [rule] [-n N]     Query example database
   ws review <scene> <file.md>   Independent-model review (+ verification pass): general standard + scene rules + examples
+  ws natural <scene> <file.md>  Naturalness pass: no rules, only "where do I stumble / does it sound human" + rewrite
   ws eval <scene>               Measure the reviewer on the labeled set: recall / false-positive rate
   ws log [-n N]                 Show the audit log of ws calls
   ws stats                      Inspect rules and example coverage
@@ -172,6 +173,18 @@ def cmd_check(path_str: str) -> int:
             if pat.search(line):
                 issues.append({"level": "MINOR", "line": str(idx), "desc": desc + "：确认是否对照修辞，是则直接陈述 Y（U11）", "text": stripped[:80]})
 
+        # U14：冒号后话题断裂（动作 + 冒号 + 判断）。冒号后若不是列举/定义/引用，而是另起判断，要求句号+承接语。
+        colon = re.search(r"(测试|实验|分析|排查|评估|验证|改造|优化|调研|观察|工作)[：:]\s*(.+)", line)
+        if colon:
+            tail = colon.group(2).strip()
+            if re.match(r"(小样本|数据|结果|结论|收益|成本|问题|现象|指标|性能|内存|耗时|延迟|次数|波动|差异)", tail):
+                issues.append({
+                    "level": "MINOR",
+                    "line": str(idx),
+                    "desc": "冒号后话题断裂（U14）：冒号后应解释/列举前面的成分；另起判断时用句号加承接语（测试中观察到/据此/然而）",
+                    "text": stripped[:80],
+                })
+
     # 2. 检查图文脱节（配了图但正文从未提 图 X）
     img_matches = re.findall(r"!\[(.*?)\]\((.*?)\)", content)
     for fig_label, _ in img_matches:
@@ -215,6 +228,33 @@ def cmd_check(path_str: str) -> int:
         print(f"         片段: \"{item['text']}\"\n")
 
     return 2 if blockers else (1 if majors else 0)
+
+
+def cmd_natural(scene: str, path_str: str, level: str = "all") -> int:
+    """语感审阅：不引用规则，按句、段、全文三级读。"""
+    import natural as nat
+
+    target = Path(path_str)
+    if not target.exists():
+        sys.stderr.write(f"Error: {target} does not exist.\n")
+        return 1
+    try:
+        text = nat.review(scene, target, level=level)
+    except Exception as exc:  # noqa: BLE001
+        sys.stderr.write(f"Error: {exc}\n")
+        return 3
+    LAST_SUMMARY.update(model=rv_model(), natural=1, level=level)
+    print(f"=== ws natural: {target.name} | 场景 {scene} | 层级 {level} | 不引用规则 ===")
+    print(text)
+    return 0
+
+
+def rv_model() -> str:
+    try:
+        import review as rv
+        return rv.MODEL
+    except Exception:  # noqa: BLE001
+        return "?"
 
 
 def cmd_review(scene: str, path_str: str, do_verify: bool = True) -> int:
@@ -397,6 +437,13 @@ def main() -> int:
     p_rv.add_argument("file", help="待审阅的 .md 文件路径")
     p_rv.add_argument("--no-verify", action="store_true", help="跳过复核步骤，只出初审意见")
 
+    # natural
+    p_nat = subparsers.add_parser("natural", help="语感审阅：不引用规则，按句、段、全文三级读")
+    p_nat.add_argument("scene", choices=SCENE_NAMES, help="场景名称")
+    p_nat.add_argument("file", help="待审阅的 .md 文件路径")
+    p_nat.add_argument("--level", choices=["sentence", "paragraph", "doc", "all"], default="all",
+                       help="审阅层级，默认 all")
+
     # eval
     p_ev = subparsers.add_parser("eval", help="在带标签的评测集上测审稿工具的召回率和误报率")
     p_ev.add_argument("scene", choices=SCENE_NAMES, help="场景名称")
@@ -434,6 +481,8 @@ def main() -> int:
         rc = cmd_check(args.file)
     elif args.subcmd == "review":
         rc = cmd_review(args.scene, args.file, not args.no_verify)
+    elif args.subcmd == "natural":
+        rc = cmd_natural(args.scene, args.file, args.level)
     elif args.subcmd == "eval":
         rc = cmd_eval(args.scene, not args.no_verify)
     elif args.subcmd == "log":
