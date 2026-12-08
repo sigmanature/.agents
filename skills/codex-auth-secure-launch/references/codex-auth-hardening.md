@@ -26,7 +26,7 @@ Example:
 ```toml
 [model_providers.internal]
 name = "internal"
-base_url = "http://internal-gateway.invalid/v1"
+base_url = "https://<internal-gateway>/v1"
 wire_api = "responses"
 env_key = "PROVIDER_API_KEY"
 ```

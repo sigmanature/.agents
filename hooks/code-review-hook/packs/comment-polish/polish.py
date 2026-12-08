@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""comment-polish core: rewrite newly added C comments via Internal Gemini.
+"""comment-polish core: rewrite newly added C comments via the configured Gemini endpoint.
 
 Shared by hook.py (tool.execute.before hot hook) and the comment-style skill.
 

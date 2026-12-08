@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Stdio MCP server giving opencode (which has no vision) image understanding
-through Internal's pa/gpt-5.6-luna multimodal endpoint."""
+"""Stdio MCP server giving opencode image understanding through an
+OpenAI-compatible multimodal endpoint."""
 
 from __future__ import annotations
 
 import base64
 import json
 import os
+import sys
 import threading
 from io import BytesIO
 from pathlib import Path
@@ -16,40 +17,29 @@ from mcp.server.fastmcp import FastMCP
 from openai import OpenAI
 from PIL import Image
 
-DEFAULT_BASE_URL = "http://internal-gateway.invalid/v1"
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "lib"))
+import agent_api  # noqa: E402
+
 DEFAULT_MODEL = "ppio/pa/gpt-5.6-luna"
-AUTH_FILE = Path.home() / ".local" / "share" / "opencode" / "auth.json"
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_IMAGE_PIXELS = 4096
 TIMEOUT_SECONDS = 180.0
 
-mcp = FastMCP("internal-vision")
+mcp = FastMCP("vision")
 _vision_lock = threading.Lock()
 
 
 def _api_key() -> str:
-    env_key = os.getenv("INTERNAL_VISION_API_KEY") or os.getenv("MY_GATEWAY_API_KEY")
-    if env_key:
-        return env_key
-    try:
-        auth = json.loads(AUTH_FILE.read_text())
-        key = auth.get("Internal-DS", {}).get("key")
-        if key:
-            return key
-    except (OSError, json.JSONDecodeError):
-        pass
-    raise RuntimeError(
-        "No API key found. Set INTERNAL_VISION_API_KEY or create Internal-DS entry in "
-        f"{AUTH_FILE}."
-    )
+    return agent_api.auth_key(("VISION_API_KEY",), "openai")
 
 
 def _base_url() -> str:
-    return os.getenv("INTERNAL_VISION_BASE_URL", DEFAULT_BASE_URL).rstrip("/")
+    return agent_api.openai_base_url("VISION_BASE_URL").rstrip("/")
 
 
 def _model() -> str:
-    return os.getenv("INTERNAL_VISION_MODEL", DEFAULT_MODEL).strip()
+    return os.getenv("VISION_MODEL", DEFAULT_MODEL).strip()
 
 
 def _load_image_bytes(image_path: str) -> bytes:
@@ -116,7 +106,7 @@ def _understand(image_path: str, prompt: str) -> dict[str, Any]:
     mime_type = _mime_of(path, data)
 
     if not _vision_lock.acquire(timeout=5):
-        raise RuntimeError("Another Internal vision request is active. Retry shortly.")
+        raise RuntimeError("Another vision request is active. Retry shortly.")
     try:
         client = OpenAI(
             api_key=_api_key(),

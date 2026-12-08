@@ -10,3 +10,5 @@ hooks/pycache-clean.log
 # V2 plugin runtime logs
 plugins-v2/plugin.log
 plugins-v2/**/*.log
+hooks/session-titler/session-titler.log
+mcps/vision_hook.log

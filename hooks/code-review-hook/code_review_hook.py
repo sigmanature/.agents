@@ -47,6 +47,10 @@ try:
 except ImportError:  # 环境有 PyYAML, 此处仅兜底
     _yaml = None
 
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "lib"))
+import agent_api  # noqa: E402
+
 BASE_DIR = Path(__file__).resolve().parent
 PACKS_DIR = BASE_DIR / "packs"
 REVIEWS_DIR = BASE_DIR / "reviews"
@@ -115,14 +119,7 @@ def arg_path(args: dict) -> str:
 
 
 def get_api_key() -> str:
-    env_key = os.getenv("INTERNAL_VISION_API_KEY") or os.getenv("MY_GATEWAY_API_KEY")
-    if env_key:
-        return env_key
-    auth = Path.home() / ".local/share/opencode/auth.json"
-    key = json.loads(auth.read_text()).get("Internal-DS", {}).get("key")
-    if not key:
-        raise RuntimeError("no Internal-DS api key found")
-    return key
+    return agent_api.auth_key(("CODE_REVIEW_API_KEY",), "openai")
 
 
 # ------------------------------------------------ packs 引擎: 识别 = detect.py 钩子(优先)
@@ -425,7 +422,8 @@ def build_prompt(code: str, file_path: str, rule_text: str,
 def call_model(cfg: dict, prompt: str) -> str:
     from openai import OpenAI
 
-    client = OpenAI(api_key=get_api_key(), base_url="http://internal-gateway.invalid/v1",
+    client = OpenAI(api_key=get_api_key(),
+                    base_url=agent_api.openai_base_url("CODE_REVIEW_BASE_URL"),
                     timeout=150, max_retries=1)
     resp = client.chat.completions.create(
         model=cfg["model"],

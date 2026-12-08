@@ -5,8 +5,8 @@
 
 模型与密钥（默认值沿用原 report-gate，没有换模型）：
   WRITING_REVIEW_MODEL     默认 gemini-3.8-flash
-  WRITING_REVIEW_URL       默认内部 gemini 网关
-  WRITING_REVIEW_API_KEY   默认读 ~/.local/share/opencode/auth.json 的 Internal-Google.key
+  WRITING_REVIEW_URL       默认取 ~/.config/agents/model-api.json 的 gemini_url
+  WRITING_REVIEW_API_KEY   默认取 model-api.json 指向的 opencode auth provider
   WRITING_REVIEW_THINKING  初审的思考 token 预算，默认 0（关闭）
   WRITING_VERIFY_THINKING  复核的思考 token 预算，默认 1024
 """
@@ -16,21 +16,22 @@ import csv
 import json
 import os
 import re
+import sys
 import time
 import urllib.request
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "lib"))
+import agent_api  # noqa: E402
 
 WRITING_DIR = Path(__file__).resolve().parent.parent
 STANDARD_FILE = WRITING_DIR / "STANDARD.md"
 EXAMPLES_FILE = WRITING_DIR / "EXAMPLES.tsv"
 SCENES_DIR = WRITING_DIR / "scenes"
-AUTH_FILE = Path.home() / ".local/share/opencode/auth.json"
 
 MODEL = os.environ.get("WRITING_REVIEW_MODEL", "gemini-3.8-flash")
-URL = os.environ.get(
-    "WRITING_REVIEW_URL",
-    "http://internal-gateway.invalid/gemini/v1beta/models/{model}:generateContent",
-)
+URL = agent_api.gemini_url("WRITING_REVIEW_URL")
 THINKING = int(os.environ.get("WRITING_REVIEW_THINKING", "0"))
 VERIFY_THINKING = int(os.environ.get("WRITING_VERIFY_THINKING", "1024"))
 HTTP_TIMEOUT = 240
@@ -110,11 +111,7 @@ def build_system_prompt(scene: str) -> str:
 
 
 def api_key() -> str:
-    key = os.environ.get("WRITING_REVIEW_API_KEY")
-    if key:
-        return key
-    data = json.loads(AUTH_FILE.read_text(encoding="utf-8"))
-    return data["Internal-Google"]["key"]
+    return agent_api.auth_key(("WRITING_REVIEW_API_KEY",), "gemini")
 
 
 def call_model(system: str, draft: str, thinking: int | None = None, json_out: bool = False) -> str:

@@ -2,28 +2,31 @@
 """Shared Gemini client for code-review-hook stages.
 
 packs/comment-polish rewrites new C comments and packs/commit-polish rewrites
-git commit messages; both call the same Internal gateway. The key comes from the opencode
-auth file, so the token stays in one place.
+git commit messages; both call the same Gemini-compatible gateway. The URL and
+provider come from ~/.config/agents/model-api.json, so no internal hostname is
+stored in this repository.
 """
 
 import json
 import os
 import re
+import sys
 import urllib.request
 from pathlib import Path
 
-GEMINI_URL = (
-    "http://internal-gateway.invalid/gemini/v1beta/models/"
-    "gemini-3.8-flash:generateContent"
-)
-AUTH_FILE = Path.home() / ".local/share/opencode/auth.json"
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "lib"))
+import agent_api  # noqa: E402
+
+GEMINI_URL = agent_api.gemini_url("CODE_REVIEW_URL")
+MODEL = os.environ.get("CODE_REVIEW_MODEL", "gemini-3.8-flash")
 HTTP_TIMEOUT = 8
 
 
 def call_gemini(system: str, user_text: str, timeout: int = HTTP_TIMEOUT) -> str:
     if os.environ.get("COMMENT_POLISH_FAKE"):
         return '{"comments":[{"id":0,"text":"/* polished */"}]}'
-    key = json.loads(AUTH_FILE.read_text(encoding="utf-8"))["Internal-Google"]["key"]
+    key = agent_api.auth_key(("CODE_REVIEW_API_KEY",), "gemini")
     body = {
         "systemInstruction": {"parts": [{"text": system}]},
         "contents": [{"role": "user", "parts": [{"text": user_text}]}],
@@ -31,7 +34,7 @@ def call_gemini(system: str, user_text: str, timeout: int = HTTP_TIMEOUT) -> str
                              "thinkingConfig": {"thinkingBudget": 0}},
     }
     req = urllib.request.Request(
-        GEMINI_URL,
+        GEMINI_URL.format(model=MODEL),
         data=json.dumps(body).encode("utf-8"),
         headers={"Content-Type": "application/json", "x-goog-api-key": key},
     )

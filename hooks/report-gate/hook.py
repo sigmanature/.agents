@@ -29,14 +29,17 @@ import time
 import urllib.request
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "lib"))
+import agent_api  # noqa: E402
+
 HOME = Path.home()
-AUTH_FILE = HOME / ".local/share/opencode/auth.json"
 CONFIG_FILE = HOME / ".config/report-gate/config.json"
 STATE_FILE = HOME / ".cache/report-gate/state.json"
 LOG_FILE = Path(__file__).resolve().parent / "hook.log"
 SPEC_FILE = HOME / ".agents/writing/scenes/handoff-doc.md"
 
-GEMINI_URL = "http://internal-gateway.invalid/gemini/v1beta/models/{model}:generateContent"
+GEMINI_URL = agent_api.gemini_url("REPORT_GATE_URL")
 MODEL = os.environ.get("REPORT_GATE_MODEL", "gemini-3.8-flash")
 HTTP_TIMEOUT = 120
 MAX_ROUNDS = int(os.environ.get("REPORT_GATE_MAX_ROUNDS", "3"))
@@ -120,8 +123,7 @@ def save_state(state: dict) -> None:
 
 
 def read_auth_key() -> str:
-    data = json.loads(AUTH_FILE.read_text(encoding="utf-8"))
-    return data["Internal-Google"]["key"]
+    return agent_api.auth_key(("REPORT_GATE_API_KEY",), "gemini")
 
 
 def call_reviewer(spec: str, draft: str) -> str:
