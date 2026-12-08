@@ -26,7 +26,7 @@ Example:
 ```toml
 [model_providers.local]
 name = "local"
-base_url = "http://model-api.example.com/v1"
+base_url = "https://model-api.example.com/v1"
 wire_api = "responses"
 env_key = "PROVIDER_API_KEY"
 ```

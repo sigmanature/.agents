@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Stdio MCP server giving opencode (which has no vision) image understanding
-through the configured pa/gpt-5.6-luna multimodal endpoint."""
+"""Stdio MCP server giving opencode image understanding through an
+OpenAI-compatible multimodal endpoint."""
 
 from __future__ import annotations
 
 import base64
 import json
 import os
+import sys
 import threading
 from io import BytesIO
 from pathlib import Path
@@ -16,9 +17,11 @@ from mcp.server.fastmcp import FastMCP
 from openai import OpenAI
 from PIL import Image
 
-DEFAULT_BASE_URL = "http://model-api.example.com/v1"
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "lib"))
+import agent_api  # noqa: E402
+
 DEFAULT_MODEL = "ppio/pa/gpt-5.6-luna"
-AUTH_FILE = Path.home() / ".local" / "share" / "opencode" / "auth.json"
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_IMAGE_PIXELS = 4096
 TIMEOUT_SECONDS = 180.0
@@ -28,24 +31,11 @@ _vision_lock = threading.Lock()
 
 
 def _api_key() -> str:
-    env_key = os.getenv("VISION_API_KEY") or os.getenv("MODEL_API_KEY")
-    if env_key:
-        return env_key
-    try:
-        auth = json.loads(AUTH_FILE.read_text())
-        key = auth.get("Provider-DS", {}).get("key")
-        if key:
-            return key
-    except (OSError, json.JSONDecodeError):
-        pass
-    raise RuntimeError(
-        "No API key found. Set VISION_API_KEY or create Provider-DS entry in "
-        f"{AUTH_FILE}."
-    )
+    return agent_api.auth_key(("VISION_API_KEY",), "openai")
 
 
 def _base_url() -> str:
-    return os.getenv("VISION_BASE_URL", DEFAULT_BASE_URL).rstrip("/")
+    return agent_api.openai_base_url("VISION_BASE_URL").rstrip("/")
 
 
 def _model() -> str:
