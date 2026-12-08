@@ -6,3 +6,7 @@ __pycache__/
 hooks/hook-layer.log
 hooks/pycache-clean.log
 **/.worklog/
+
+# V2 plugin runtime logs
+plugins-v2/plugin.log
+plugins-v2/**/*.log

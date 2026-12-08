@@ -36,6 +36,7 @@ export default {
     await ctx.shell.hook("create.before", (event: any) => {
       const command = typeof event.command === "string" ? event.command : ""
       if (!command.trim() || !isSleepCommand(command)) return
+      log("no-sleep", "blocked", { cmd: command.slice(0, 300) })
       throw new Error(
         `[NoSleep] bash 命令含 sleep，已拦截：${command.slice(0, 200)}。禁止用 sleep 轮询等待日志；改用 timeout + tail -F，或直接读取日志。`,
       )
