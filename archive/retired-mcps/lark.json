@@ -1,0 +1,18 @@
+{
+  "name": "lark",
+  "description": "Feishu/Lark official OpenAPI MCP (stdio, credentials from ~/.config/lark).",
+  "transport": "stdio",
+  "command": "bash",
+  "args": [
+    "~/.agents/mcps/lark_mcp_entry.sh"
+  ],
+  "vendors": [
+    "opencode",
+    "codex",
+    "claude",
+    "roo"
+  ],
+  "roo": {
+    "disabled": false
+  }
+}
