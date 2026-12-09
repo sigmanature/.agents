@@ -27,9 +27,13 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "lib"))
+import agent_api  # noqa: E402
+
 MODEL_NAME = "deepseek/deepseek-v4-flash"
 CODEX_CONFIG_PATH = Path.home() / ".codex" / "config.toml"
-MODEL_PROVIDER = "internal"
+MODEL_PROVIDER = os.environ.get("EXPERIMENT_MODEL_PROVIDER") or agent_api.value("codex_provider") or "default"
 MODEL_TIMEOUT_SECONDS = 300
 PURPOSE_MAX_CHARS = 100
 CONTEXT_MAX_CHARS = 20_000

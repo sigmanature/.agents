@@ -1,5 +1,5 @@
 // Vision image OCR plugin: replaces image parts in user messages with
-// OCR + description text using the vision model vision model.
+// OCR + description text using the vision model.
 // Native persistent implementation of the hot-hook "vision-image-ocr".
 
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"

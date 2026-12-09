@@ -167,7 +167,7 @@ def vision_status() -> dict[str, Any]:
 @mcp.tool(
     name="understand_image",
     description=(
-        "Understand the content of a local image file via the configured gpt-5.6-luna "
+        "Understand the content of a local image file via the vision model "
         "multimodal model and return a textual answer. Use this whenever you "
         "need to 'see' an image: describe content, read text/OCR, analyze a "
         "screenshot, diagram, or photo."
