@@ -144,10 +144,10 @@ def _understand(image_path: str, prompt: str) -> dict[str, Any]:
 
 
 @mcp.tool(
-    name="internal_vision_status",
-    description="Report Internal vision MCP readiness without sending a billable request.",
+    name="vision_status",
+    description="Report vision MCP readiness without sending a billable request.",
 )
-def internal_vision_status() -> dict[str, Any]:
+def vision_status() -> dict[str, Any]:
     key_ready = True
     try:
         _api_key()
@@ -165,15 +165,15 @@ def internal_vision_status() -> dict[str, Any]:
 
 
 @mcp.tool(
-    name="internal_understand_image",
+    name="understand_image",
     description=(
-        "Understand the content of a local image file via Internal's gpt-5.6-luna "
+        "Understand the content of a local image file via the vision model "
         "multimodal model and return a textual answer. Use this whenever you "
         "need to 'see' an image: describe content, read text/OCR, analyze a "
         "screenshot, diagram, or photo."
     ),
 )
-def internal_understand_image(image_path: str, prompt: str = "") -> dict[str, Any]:
+def understand_image(image_path: str, prompt: str = "") -> dict[str, Any]:
     return _understand(image_path=image_path, prompt=prompt)
 
 

@@ -2,7 +2,7 @@
 """describe_round.py — 描述后流程（D4 / C7）
 
 对某个轮次目录，读 manifest.json + 主题 ARCHITECT.md +（若有）FAIL_SUMMARY.md
-作上下文，一次性交 DeepSeek V4 Flash（internal 网关）生成该轮每个文件的用途说明，
+作上下文，一次性交 DeepSeek V4 Flash（内部网关）生成该轮每个文件的用途说明，
 再写回 log_view 的 store（复用 store.update_entry）。
 
 用法：
@@ -27,9 +27,13 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "lib"))
+import agent_api  # noqa: E402
+
 MODEL_NAME = "deepseek/deepseek-v4-flash"
 CODEX_CONFIG_PATH = Path.home() / ".codex" / "config.toml"
-MODEL_PROVIDER = "internal"
+MODEL_PROVIDER = os.environ.get("EXPERIMENT_MODEL_PROVIDER") or agent_api.value("codex_provider") or "default"
 MODEL_TIMEOUT_SECONDS = 300
 PURPOSE_MAX_CHARS = 100
 CONTEXT_MAX_CHARS = 20_000
@@ -50,8 +54,8 @@ def write_toollog(path: Path, message: str) -> None:
         handle.write(f"[{now_iso()}] {message}\n")
 
 
-def internal_chat_settings(config_path: Path = CODEX_CONFIG_PATH) -> tuple[str, str]:
-    """读取 Internal 网关配置（抄 report_hook.py 的读取逻辑）。
+def chat_settings(config_path: Path = CODEX_CONFIG_PATH) -> tuple[str, str]:
+    """读取 内部网关配置（抄 report_hook.py 的读取逻辑）。
 
     返回 (endpoint, api_key)。endpoint 形如 http://.../chat/completions，
     api_key 来自 codex config.toml 里 internal provider 的 env_key 环境变量。
@@ -59,27 +63,27 @@ def internal_chat_settings(config_path: Path = CODEX_CONFIG_PATH) -> tuple[str, 
     try:
         config = tomllib.loads(config_path.read_text(encoding="utf-8"))
     except FileNotFoundError as error:
-        raise DescribeRoundError("找不到 Internal 网关配置，无法调用描述模型。") from error
+        raise DescribeRoundError("找不到 内部网关配置，无法调用描述模型。") from error
     except (OSError, tomllib.TOMLDecodeError) as error:
-        raise DescribeRoundError("Internal 网关配置无法读取，无法调用描述模型。") from error
+        raise DescribeRoundError("内部网关配置无法读取，无法调用描述模型。") from error
 
     providers = config.get("model_providers")
     provider = providers.get(MODEL_PROVIDER) if isinstance(providers, dict) else None
     if not isinstance(provider, dict):
-        raise DescribeRoundError("Internal 网关配置缺少描述模型所需的提供方设置。")
+        raise DescribeRoundError("内部网关配置缺少描述模型所需的提供方设置。")
     base_url = str(provider.get("base_url") or "").rstrip("/")
     env_key = str(provider.get("env_key") or "")
     if not base_url.startswith(("https://", "http://")) or not env_key:
-        raise DescribeRoundError("Internal 网关配置缺少可用地址或凭据环境变量名称。")
+        raise DescribeRoundError("内部网关配置缺少可用地址或凭据环境变量名称。")
     api_key = os.environ.get(env_key)
     if not api_key:
-        raise DescribeRoundError("Internal 网关凭据未注入当前进程，未生成用途说明。")
+        raise DescribeRoundError("内部网关凭据未注入当前进程，未生成用途说明。")
     return f"{base_url}/chat/completions", api_key
 
 
 def run_model(prompt: str) -> str:
     """调用 DeepSeek V4 Flash 生成用途说明（一次性，仿 cmd_purposes 风格）。"""
-    endpoint, api_key = internal_chat_settings()
+    endpoint, api_key = chat_settings()
     request = urllib.request.Request(
         endpoint,
         data=json.dumps(

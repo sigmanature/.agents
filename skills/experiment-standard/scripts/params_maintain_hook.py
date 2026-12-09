@@ -2,7 +2,7 @@
 """params_maintain_hook.py — 参数表维护 hook（D4 / C8）
 
 仿 report_hook.py 架构：检测"要改 PARAMS.md"的意图 → 把参数表 + 改动意图交
-DeepSeek V4 Flash（internal 网关）维护 → 用 params_lib.parse 回验，解析不过则
+DeepSeek V4 Flash（内部网关）维护 → 用 params_lib.parse 回验，解析不过则
 block/报错，绝不写回畸形表。
 
 双入口：
@@ -29,9 +29,13 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "lib"))
+import agent_api  # noqa: E402
+
 MODEL_NAME = "deepseek/deepseek-v4-flash"
 CODEX_CONFIG_PATH = Path.home() / ".codex" / "config.toml"
-MODEL_PROVIDER = "internal"
+MODEL_PROVIDER = os.environ.get("EXPERIMENT_MODEL_PROVIDER") or agent_api.value("codex_provider") or "default"
 MODEL_TIMEOUT_SECONDS = 300
 STATE_DIR = Path.home() / ".codex" / "params-maintain-hook" / "state"
 PARAMS_FILENAME = "PARAMS.md"
@@ -148,32 +152,32 @@ def find_params_md(event: dict[str, Any]) -> Path:
     raise ParamsHookError("找不到 PARAMS.md（未指定路径，且 cwd 下无 .worklog/<主题>/PARAMS.md）。")
 
 
-def internal_chat_settings(config_path: Path = CODEX_CONFIG_PATH) -> tuple[str, str]:
-    """读取 Internal 网关配置（抄 report_hook.py 的读取逻辑）。"""
+def chat_settings(config_path: Path = CODEX_CONFIG_PATH) -> tuple[str, str]:
+    """读取 内部网关配置（抄 report_hook.py 的读取逻辑）。"""
     try:
         config = tomllib.loads(config_path.read_text(encoding="utf-8"))
     except FileNotFoundError as error:
-        raise ParamsHookError("找不到 Internal 网关配置，无法调用维护模型。") from error
+        raise ParamsHookError("找不到 内部网关配置，无法调用维护模型。") from error
     except (OSError, tomllib.TOMLDecodeError) as error:
-        raise ParamsHookError("Internal 网关配置无法读取，无法调用维护模型。") from error
+        raise ParamsHookError("内部网关配置无法读取，无法调用维护模型。") from error
 
     providers = config.get("model_providers")
     provider = providers.get(MODEL_PROVIDER) if isinstance(providers, dict) else None
     if not isinstance(provider, dict):
-        raise ParamsHookError("Internal 网关配置缺少维护模型所需的提供方设置。")
+        raise ParamsHookError("内部网关配置缺少维护模型所需的提供方设置。")
     base_url = str(provider.get("base_url") or "").rstrip("/")
     env_key = str(provider.get("env_key") or "")
     if not base_url.startswith(("https://", "http://")) or not env_key:
-        raise ParamsHookError("Internal 网关配置缺少可用地址或凭据环境变量名称。")
+        raise ParamsHookError("内部网关配置缺少可用地址或凭据环境变量名称。")
     api_key = os.environ.get(env_key)
     if not api_key:
-        raise ParamsHookError("Internal 网关凭据未注入当前 Hook 进程，未维护参数表。")
+        raise ParamsHookError("内部网关凭据未注入当前 Hook 进程，未维护参数表。")
     return f"{base_url}/chat/completions", api_key
 
 
 def run_model(prompt: str) -> str:
     """调用 DeepSeek V4 Flash 维护参数表，返回新 PARAMS.md 全文。"""
-    endpoint, api_key = internal_chat_settings()
+    endpoint, api_key = chat_settings()
     request = urllib.request.Request(
         endpoint,
         data=json.dumps(

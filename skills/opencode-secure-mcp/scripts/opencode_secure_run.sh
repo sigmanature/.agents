@@ -6,15 +6,19 @@ DEFAULT_PASS_FILE="${HOME}/.opencode/pass.txt"
 DEFAULT_ENCRYPTED_FILE="${HOME}/.opencode/auth.key.enc"
 OPENSSL_CIPHER="aes-256-cbc"
 OPENSSL_ITER=200000
-DEFAULT_MODEL="${OPENCODE_SECURE_DEFAULT_MODEL:-Internal-Moon/moonshot/kimi-k2.6}"
-DEFAULT_ENV_KEYS=(
-  "PROVIDER_API_KEY"
-  "OPENAI_API_KEY"
-  "KIMI_API_KEY"
-  "MOONSHOT_API_KEY"
-  "MINIMAX_API_KEY"
-  "ZHIPU_API_KEY"
-)
+# Machine-local provider defaults live outside the repository.
+SECURE_ENV_FILE="${OPENCODE_SECURE_ENV_FILE:-$HOME/.config/agents/secure-mcp.env}"
+if [[ -f "$SECURE_ENV_FILE" ]]; then
+  set -a
+  # shellcheck disable=SC1090
+  source "$SECURE_ENV_FILE"
+  set +a
+fi
+DEFAULT_MODEL="${OPENCODE_SECURE_DEFAULT_MODEL:-${SECURE_MCP_DEFAULT_MODEL:-}}"
+DEFAULT_ENV_KEYS=()
+if [[ -n "${SECURE_MCP_API_KEY_VARS:-}" ]]; then
+  read -r -a DEFAULT_ENV_KEYS <<< "${SECURE_MCP_API_KEY_VARS}"
+fi
 
 usage() {
   cat <<'EOF'
@@ -25,7 +29,7 @@ Options:
   --encrypted-file <path>  Encrypted key file created by codex_secure_launch.sh init.
                            default: ~/.opencode/auth.key.enc
   --model <provider/model> Model passed to opencode run.
-                           default: Internal-Moon/moonshot/kimi-k2.6
+                           default: machine-local model selector
   --pass-env <name>        Passphrase environment variable name.
                            default: CODEX_AUTH_PASSPHRASE
   --pass-file <path>       Passphrase file read only by this wrapper when the env var is unset.

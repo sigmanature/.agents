@@ -11,6 +11,10 @@ import sys
 import time
 from typing import Any
 
+ROOT = pathlib.Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "lib"))
+import agent_api  # noqa: E402
+
 
 SERVER_NAME = "opencode-secure-mcp"
 SERVER_VERSION = "0.1.0"
@@ -36,7 +40,7 @@ SYNC_POLL_INTERVAL_SEC = 0.2
 SYNC_HANDOFF_MIN_TIMEOUT_SEC = 300
 DEFAULT_OPENCODE_MODEL_STATE_PATH = "~/.local/state/opencode/model.json"
 AUTO_MODEL_TOKENS = {"", "auto", "default", "stable", "recent"}
-SEARCH_MODEL = "Internal-Mini/azure_openai/gpt-5-mini"
+SEARCH_MODEL = os.environ.get("SECURE_MCP_SEARCH_MODEL") or agent_api.value("secure_mcp_search_model")
 BUILTIN_MODEL_ALIASES = {
     "kimi": ("kimi",),
     "deepseek": ("deepseek",),

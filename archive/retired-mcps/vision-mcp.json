@@ -1,0 +1,7 @@
+{
+  "name": "vision",
+  "transport": "stdio",
+  "command": "python3",
+  "args": ["~/.agents/mcps/vision_server.py"],
+  "vendors": ["opencode"]
+}

@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import internal_vision_server as vision  # noqa: E402  (reuse _understand etc.)
+import vision_server as vision  # noqa: E402  (reuse _understand etc.)
 
 LOG_PATH = Path(__file__).resolve().parent / "vision_hook.log"
 HOOK_LAYER_LOG = Path(__file__).resolve().parent.parent / "hooks" / "hook-layer.log"
@@ -44,7 +44,7 @@ _MIME_SUFFIX = {
 
 
 def _log(message: str) -> None:
-    line = f"[{datetime.now(timezone.utc).isoformat()}][script:internal_vision_hook] {message}\n"
+    line = f"[{datetime.now(timezone.utc).isoformat()}][script:vision_hook] {message}\n"
     for log_path in (LOG_PATH, HOOK_LAYER_LOG):
         try:
             with log_path.open("a") as handle:

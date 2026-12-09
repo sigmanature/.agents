@@ -1,7 +1,0 @@
-{
-  "name": "internal-vision",
-  "transport": "stdio",
-  "command": "python3",
-  "args": ["~/.agents/mcps/internal_vision_server.py"],
-  "vendors": ["opencode"]
-}

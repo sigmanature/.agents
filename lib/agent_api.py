@@ -45,6 +45,17 @@ def model_id(env_var: str, default: str) -> str:
     return os.environ.get(env_var) or str(_config().get(f"{env_var.lower()}_default") or default)
 
 
+def value(key: str, default: str = "") -> str:
+    """Generic string value from the local config."""
+    return str(_config().get(key) or default)
+
+
+def values(key: str) -> list[str]:
+    """Generic string-list value from the local config."""
+    data = _config().get(key)
+    return [str(item) for item in data] if isinstance(data, list) else []
+
+
 def auth_key(env_vars: tuple[str, ...], kind: str) -> str:
     """API key from the first non-empty env var, else the configured auth provider.
 

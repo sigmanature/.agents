@@ -1,12 +1,12 @@
 // Vision image OCR plugin: replaces image parts in user messages with
-// OCR + description text using the vision model vision model.
+// OCR + description text using the vision model.
 // Native persistent implementation of the hot-hook "vision-image-ocr".
 
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import path from "node:path"
 
-const HOOK_SCRIPT = "/home/nzzhao/.agents/mcps/internal_vision_hook.py"
+const HOOK_SCRIPT = "/home/nzzhao/.agents/mcps/vision_hook.py"
 const HOOK_LAYER_LOG = path.join(homedir(), ".agents", "hooks", "hook-layer.log")
 
 function hookLog(message: string) {
